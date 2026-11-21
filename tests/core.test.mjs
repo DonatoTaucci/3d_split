@@ -175,3 +175,61 @@ test('re-segmenting one region splits it without touching the rest', () => {
   assert.equal(r.faces.length, region.reduce((a, b) => a + b, 0));
   for (const f of r.faces) assert.equal(region[f], 1);
 });
+
+// ---------------------------------------------------------------------------
+// assembly direction, parallel pegs, engraved numbers
+// ---------------------------------------------------------------------------
+import { planAssembly, countCrossings, untangle } from '../src/core/assembly.js';
+import { textCrossSection } from '../src/core/digits.js';
+
+test('the hair slides straight off the head with no collisions', () => {
+  const plan = planAssembly(mesh, hairSel);
+  assert.equal(plan.joints.length, 1);
+  assert.ok(plan.joints[0].collisions < 0.005, `collisions ${plan.joints[0].collisions}`);
+  assert.ok(plan.caps.every((c) => c.sliding), 'cut surface built as a sliding surface');
+  // pulled up and slightly back (the hair line is higher on the forehead)
+  const [x, y, z] = plan.joints[0].axis; // A -> B
+  assert.ok(z < -0.8 && Math.abs(x) < 0.1, `axis ${plan.joints[0].axis}`);
+  assert.equal(plan.moved.length, 0);
+});
+
+test('all pegs of a joint are parallel to its slide axis', () => {
+  const part = { mesh };
+  const spec = { type: 'peg-round', auto: true, diameter: 5, length: 6, tolerance: 0.2, count: 1, maleOn: 'A' };
+  const plan = planConnectors({ part, sel: hairSel, method: 'membrane', spec, preview: true });
+  assert.ok(plan.placements.length >= 2);
+  const ax = plan.asm.joints[0].axis;
+  for (const p of plan.placements) {
+    const d = p.axis[0] * ax[0] + p.axis[1] * ax[1] + p.axis[2] * ax[2];
+    assert.ok(d > 0.9999, `peg axis ${p.axis} vs ${ax}`);
+  }
+});
+
+test('engraved numbers keep both pieces closed', () => {
+  for (const method of ['membrane', 'plane']) {
+    const part = { mesh };
+    const res = performCut({ part, sel: hairSel, method, plane: fitPlaneToSelection(mesh, hairSel), spec: { type: 'peg-round', auto: true, diameter: 5, length: 6, tolerance: 0.2, count: 1, maleOn: 'A' }, onlySelected: true, label: 12, up: [0, 0, 1] });
+    part._manifold?.man.delete();
+    assert.equal(res.engraved, 1, method);
+    const a = closedSingle(res.A), b = closedSingle(res.B);
+    assert.equal(a.closed && b.closed, true, method);
+    assert.equal(a.comps, 1);
+    assert.equal(b.comps, 1);
+  }
+});
+
+test('digit font produces solid outlines', () => {
+  const cs = textCrossSection('0123456789', 10);
+  assert.ok(cs.area() > 200);
+  cs.delete();
+});
+
+test('outline untangling removes small zig-zags but not real overlaps', () => {
+  const circle = Array.from({ length: 200 }, (_, i) => [Math.cos((i / 200) * Math.PI * 2) * 10, Math.sin((i / 200) * Math.PI * 2) * 10]);
+  const zig = circle.map(([x, y], i) => (i % 2 ? [x * 1.04, y * 1.04] : [x, y]));
+  zig[50] = [zig[52][0], zig[52][1] + 0.3]; // a tiny local fold
+  assert.ok(countCrossings(zig) > 0);
+  assert.ok(untangle(zig, 1.0), 'small tangle fixed');
+  const eight = Array.from({ length: 200 }, (_, i) => { const t = (i / 200) * Math.PI * 2; return [Math.sin(t) * 10, Math.sin(t) * Math.cos(t) * 10]; });
+  assert.equal(untangle(eight, 1.0), null, 'figure eight is a real overlap');
+});

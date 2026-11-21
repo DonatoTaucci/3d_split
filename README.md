@@ -19,6 +19,8 @@ Tutto gira **nel browser**: i file non vengono caricati su nessun server.
 | **AI (facoltativa)** | Gemini online oppure un modello sul tuo computer con Ollama / LM Studio: *Riconosci e nomina le parti* (es. "capelli", "braccio destro") oppure scrivi cosa selezionare |
 | **Taglio** | *Bordo naturale*: la giunzione segue esattamente il contorno della parte (superficie di chiusura curva). *Piano*: taglio piatto, regolabile con frecce/rotazione, stampabile senza supporti |
 | **Connettori** | Perno tondo, perno quadrato (anti-rotazione), sedi per magneti, coda di rondine scorrevole (solo piano), con anteprima |
+| **Pezzi montabili** | Per ogni giunto calcola la direzione in cui il pezzo si infila (freccia verde nell'anteprima), costruisce la superficie di taglio senza sottosquadri lungo quella direzione e mette tutti i perni paralleli a essa. Con un controllo a raggi trova cosa urterebbe durante il montaggio: sposta automaticamente all'altro pezzo i bordi che si agganciano (in blu) e segnala in rosso ciò che urta ancora |
+| **Numeri di montaggio** | Incide lo stesso numero progressivo sulle due facce di ogni taglio (leggibile dalla vista corrente) e lo mette nel nome del pezzo, per capire subito dove va |
 | **Misure automatiche** | Per ogni taglio calcola diametro, lunghezza e numero di connettori dalla forma della sezione e dallo spessore reale dei due pezzi (il foro non buca mai l'altro lato); per i magneti sceglie una misura standard (3×1 … 15×3 mm). Modificando a mano un valore si passa alle misure manuali |
 | **Riparazione** | Chiude i buchi, rimuove i triangoli non-manifold, riorienta le normali |
 | **Esportazione** | 3MF con tutte le parti (oggetti separati in Bambu Studio / PrusaSlicer / Cura), STL o OBJ in ZIP, STL singolo |
@@ -33,7 +35,7 @@ Ogni taglio produce pezzi **chiusi (watertight)**; i connettori sono calcolati c
    - Se la parte è fatta di più colori (es. un busto con veste, maniche e ciocche), premi *Riconosci parti*, passa a 🧩 *Segmento* e clicca i colori uno per uno.
    - Se un colore è troppo grande, premi ✂ accanto al segmento: solo quella zona viene ridivisa.
    - Con *Mostra → Solo selezione* vedi esattamente il pezzo che verrà staccato.
-4. Scegli **Bordo naturale** o **Piano** e il connettore. Con *Misure automatiche* attivo, il riquadro arancione indica cosa è stato scelto (es. "2 perni Ø 3 mm, lunghezza 5 mm") e le sagome arancioni dove verranno messi.
+4. Scegli **Bordo naturale** o **Piano** e il connettore. Con *Pezzi montabili* attivo l'anteprima mostra la freccia verde (direzione di inserimento), in blu i bordi corretti e in rosso le zone che urterebbero ancora: correggile col pennello o con il taglio a piano prima di separare. Con *Misure automatiche* attivo, il riquadro arancione indica cosa è stato scelto (es. "2 perni Ø 3 mm, lunghezza 5 mm") e le sagome arancioni dove verranno messi.
 5. **✂ Separa parte**. Puoi continuare a dividere qualsiasi pezzo, usare *Esplodi* per vederli separati, e infine **Esporta**.
 
 Scorciatoie: `S` parte · `G` segmento · `U` superficie · `B` pennello · `C` corpo · `I` inverti · `+`/`-` espandi/riduci · `[`/`]` raggio pennello · `F` inquadra · `Esc` deseleziona · `Ctrl+Z`/`Ctrl+Y` annulla/ripeti.
@@ -117,7 +119,10 @@ src/
     segment.js       selezione intelligente, segmentazione automatica, rifinitura bordi, strumenti
     split.js         anelli di bordo, superfici di chiusura curve, riempimento buchi
     csg.js           taglio a piano e connettori con manifold-3d
-    cutter.js        pipeline di taglio (piano/bordo naturale + connettori)
+    cutter.js        pipeline di taglio (piano/bordo naturale + connettori + numeri incisi)
+    assembly.js      direzione di montaggio, superfici scorrevoli, controllo collisioni, correzione bordi
+    autoconnect.js   misure automatiche dei connettori
+    digits.js        cifre incise
     repair.js        riparazione mesh
     demo.js          modello di esempio procedurale
   io/                importazione (3MF veloce, STEP via OpenCascade) ed esportazione
@@ -138,3 +143,5 @@ tests/               test automatici (node:test)
 - Su mesh molto grandi (2 milioni di triangoli) caricamento e analisi richiedono alcuni secondi; il taglio a piano con connettori 10–20 s.
 - Se due parti si fondono senza piega né strozzatura (es. capelli e viso scolpiti come un'unica superficie) la geometria da sola non può separarle con precisione: usa l'AI, il pennello o il taglio a piano.
 - La coda di rondine è disponibile solo con il taglio a piano.
+- Un pezzo che avvolge il resto (es. una veste attorno al busto) non può sfilarsi in nessuna direzione: il programma sposta i bordi che si agganciano finché può (al massimo il 40% del pezzo) e segnala in rosso il resto; dove il taglio non può essere scorrevole non mette perni (meglio incollare).
+- Su sezioni molto sottili (pochi mm) non c'è spazio per perni o numeri incisi.

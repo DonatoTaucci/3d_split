@@ -146,6 +146,10 @@
           <button data-method="membrane" class="active" title="La giunzione segue esattamente il bordo della parte">Bordo naturale</button>
           <button data-method="plane" title="Taglio piatto, stampabile senza supporti">Piano</button>
         </div>
+        <div id="assembly-controls">
+          <label class="check" title="Sceglie per ogni giunto la direzione in cui il pezzo si infila, rende il taglio scorrevole e mette tutti i perni paralleli a quella direzione"><input id="chk-assembly" type="checkbox" checked /> Pezzi montabili (direzione di inserimento)</label>
+          <label class="check" title="Sposta sull'altro pezzo i bordi che impedirebbero di infilarlo"><input id="chk-fixborder" type="checkbox" checked /> Correggi i bordi che si incastrano</label>
+        </div>
         <div id="plane-controls" hidden>
           <div class="btn-row">
             <button id="btn-plane-fit" title="Adatta il piano al bordo della selezione">Adatta alla selezione</button>
@@ -176,7 +180,9 @@
             <select id="conn-male"><option value="A">parte selezionata</option><option value="B">resto del modello</option></select>
           </label>
         </div>
+        <label class="check" title="Incide lo stesso numero sulle due facce di ogni taglio, per capire subito dove va ogni pezzo"><input id="chk-engrave" type="checkbox" checked /> Incidi il numero del pezzo sulle facce di taglio</label>
         <p class="hint" id="conn-hint"></p>
+        <p class="assembly-note" id="assembly-note" hidden></p>
         <button id="btn-split" class="primary wide" disabled>✂ Separa parte</button>
       </section>
 

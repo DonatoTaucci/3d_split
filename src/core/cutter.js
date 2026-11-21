@@ -2,6 +2,8 @@
 import { boundaryLoops, loopFrame, computeCaps, splitByMask } from './split.js';
 import * as csg from './csg.js';
 import { autoConnectorSpec, availableDepths, describeSpec } from './autoconnect.js';
+import { planAssembly } from './assembly.js';
+import { textCrossSection, textAspect } from './digits.js';
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
@@ -98,6 +100,12 @@ function outlineFromSection(sec, res) {
  * @param toWorld (x,y) -> 3D point on the cut surface; axis: unit vector from A into B
  * @returns spec to use, or null (res.warning explains why)
  */
+function decideSpec(ctx, cs, toWorld, axis) {
+  const r = { placements: [], outline: [], warning: null };
+  const spec = resolveSpec(ctx, r, cs, toWorld, axis);
+  return { spec, note: r.note, warning: r.warning, maxDepth: r.maxDepth, depths: r.depths, auto: r.spec };
+}
+
 function resolveSpec(ctx, res, cs, toWorld, axis) {
   const spec = ctx.spec;
   const mesh = ctx.part.mesh;
@@ -201,7 +209,17 @@ export function planConnectors(ctx) {
   const mesh = part.mesh;
   const res = { placements: [], outline: [], warning: null };
   if (method === 'membrane') {
-    const caps = ctx.caps || computeCaps(mesh, sel);
+    let caps;
+    if (ctx.assembly !== false) {
+      // slide axis per joint, border corrected for assembly, sliding cut surfaces
+      res.asm = ctx.asm || planAssembly(mesh, sel, { fix: ctx.fixBorder !== false });
+      if (!ctx.asm) ctx.asm = res.asm;
+      res.sel = res.asm.sel;
+      caps = res.asm.caps;
+    } else {
+      caps = ctx.caps || computeCaps(mesh, sel);
+      res.sel = sel;
+    }
     res.caps = caps;
     if (!caps.length) { res.warning = 'La selezione non ha un bordo da tagliare (è un corpo intero?).'; return res; }
     for (const c of caps) {
@@ -211,6 +229,7 @@ export function planConnectors(ctx) {
     }
     if (!spec || spec.type === 'none') return res;
     if (spec.type === 'dovetail') { res.warning = 'La coda di rondine richiede il taglio a piano.'; return res; }
+    if (res.asm) return placeOnJoints(ctx, res);
     // several cut loops (e.g. hair touching the body): use the one with the most room
     let bestCap = null, bestDepth = -1;
     for (const cap of caps.slice(0, 8)) {
@@ -250,6 +269,152 @@ export function planConnectors(ctx) {
   return res;
 }
 
+/**
+ * Connectors on every sliding cut surface of every joint, all parallel to the joint's
+ * slide axis (so the piece can actually be pushed on), each sized for its own section.
+ */
+function placeOnJoints(ctx, res) {
+  const { caps, asm } = res;
+  const notes = [];
+  let mainSpec = null, mainArea = -1, tooSmallDepth = 0;
+  asm.joints.forEach((jt, j) => {
+    const jc = caps.filter((c) => c.joint === j && c.sliding).sort((a, b) => b.area - a.area).slice(0, 8);
+    let placed = 0;
+    for (const cap of jc) {
+      const sec = csg.capSection(cap);
+      const d = decideSpec(ctx, sec.cs, sec.lift, sec.basis.n);
+      sec.cs.delete();
+      if (!d.spec) { tooSmallDepth = Math.max(tooSmallDepth, d.maxDepth || 0); continue; }
+      const mp = csg.membranePlacements(cap, d.spec);
+      if (!mp.placements.length) { tooSmallDepth = Math.max(tooSmallDepth, mp.maxDepth || 0); continue; }
+      for (const pl of mp.placements) { pl.spec = d.spec; pl.joint = j; res.placements.push(pl); }
+      placed += mp.placements.length;
+      if (cap.area > mainArea) { mainArea = cap.area; mainSpec = d.spec; res.note = d.note; res.maxDepth = d.maxDepth; }
+    }
+    if (!placed && jc.length) notes.push(`giunto ${j + 1}: sezione troppo stretta per un connettore`);
+    if (!jc.length) notes.push(`giunto ${j + 1}: il taglio non è scorrevole, nessun connettore`);
+  });
+  if (mainSpec && ctx.spec.auto) res.spec = mainSpec;
+  if (res.placements.length) {
+    const n = res.placements.length;
+    const extra = n > (mainSpec?.count || 1) ? ` (in totale ${n} connettori su ${new Set(res.placements.map((p) => p.joint)).size} giunti)` : '';
+    res.note = (res.note || describeSpec(mainSpec)) + extra;
+  } else if (!res.warning) res.warning = tooSmallDepth > 0 ? tooSmall(ctx.spec, tooSmallDepth) : 'Nessuna superficie di taglio adatta ai connettori.';
+  if (notes.length && res.placements.length) res.note += ` · ${notes.join('; ')}`;
+  return res;
+}
+
+// ---------------------------------------------------------------------------
+// Engraved joint numbers
+// ---------------------------------------------------------------------------
+
+const ENGRAVE_DEPTH = 0.6;
+
+/**
+ * Find a spot for the label on a section (2D) away from its border and from the connectors.
+ * @returns {{point2D:number[], height:number}|null}
+ */
+function labelSpot(cs, connectors2D, connectorR, text) {
+  const asp = textAspect(text);
+  const pc = csg.placeConnectors(cs, 1, 0);
+  const H0 = Math.min(8, Math.max(2.5, pc.maxDepth * 0.5));
+  for (let H = H0; H >= 2.5; H *= 0.8) {
+    const half = (Math.hypot(H * asp, H) / 2) * 1.05;
+    const free = (x, y) => connectors2D.every(([cx, cy]) => Math.hypot(cx - x, cy - y) >= connectorR + half + 0.8);
+    // candidate centres: admissible grid samples of the section
+    const grid = csg.placeConnectors(cs, 6, half + 0.8);
+    const cands = [...grid.points, ...(pc.points.length ? [pc.points[0]] : [])];
+    let best = null, bd = -1;
+    for (const [x, y] of cands) {
+      if (!free(x, y)) continue;
+      const dm = connectors2D.length ? Math.min(...connectors2D.map(([cx, cy]) => Math.hypot(cx - x, cy - y))) : 1e9;
+      if (dm > bd) { bd = dm; best = [x, y]; }
+    }
+    if (best) return { point2D: best, height: H };
+  }
+  return null;
+}
+
+/** engraving tools (one per piece) for a label on a section, or null */
+function engraveTools(text, sec, connectors3D, connectorR, up, heightAt, mesh) {
+  const { u, v, n } = sec.basis; // n: A -> B
+  const o = sec.origin;
+  const c2 = connectors3D.map((p) => { const d = [p[0] - o[0], p[1] - o[1], p[2] - o[2]]; return [d[0] * u[0] + d[1] * u[1] + d[2] * u[2], d[0] * v[0] + d[1] * v[1] + d[2] * v[2]]; });
+  const spot = labelSpot(sec.cs, c2, connectorR, text);
+  if (!spot) return null;
+  const [x, y] = spot.point2D;
+  const H = spot.height;
+  const half = (Math.hypot(H * textAspect(text), H) / 2) * 1.05;
+  let h0 = heightAt ? heightAt(x, y) : 0, hmin = 0, hmax = 0;
+  if (heightAt) {
+    for (let k = 0; k < 12; k++) {
+      const a = (k / 12) * Math.PI * 2;
+      const hh = heightAt(x + half * Math.cos(a), y + half * Math.sin(a)) - h0;
+      hmin = Math.min(hmin, hh); hmax = Math.max(hmax, hh);
+    }
+  }
+  const P = [o[0] + u[0] * x + v[0] * y + n[0] * h0, o[1] + u[1] * x + v[1] * y + n[1] * h0, o[2] + u[2] * x + v[2] * y + n[2] * h0];
+  // both pieces need some material behind the number
+  const depths = availableDepths(mesh, P, n, half);
+  if (Math.min(depths.A, depths.B) < ENGRAVE_DEPTH + 0.8 + Math.max(-hmin, hmax)) return null;
+  const w = csg.getW();
+  const cs = textCrossSection(text, H);
+  if (!cs) return null;
+  const make = (normal, lo, hi) => {
+    // readable from outside the face: right = up x normal
+    let upv = [up[0], up[1], up[2]];
+    const dn = upv[0] * normal[0] + upv[1] * normal[1] + upv[2] * normal[2];
+    upv = [upv[0] - normal[0] * dn, upv[1] - normal[1] * dn, upv[2] - normal[2] * dn];
+    if (Math.hypot(...upv) < 0.2) upv = [v[0], v[1], v[2]];
+    const l = Math.hypot(...upv);
+    upv = upv.map((t) => t / l);
+    const right = [upv[1] * normal[2] - upv[2] * normal[1], upv[2] * normal[0] - upv[0] * normal[2], upv[0] * normal[1] - upv[1] * normal[0]];
+    const ext = w.Manifold.extrude(cs, hi - lo).translate([0, 0, lo]);
+    const T = [right[0], right[1], right[2], 0, upv[0], upv[1], upv[2], 0, normal[0], normal[1], normal[2], 0, P[0], P[1], P[2], 1];
+    const t = ext.transform(T);
+    ext.delete();
+    return t;
+  };
+  // A's cut face looks along +n, B's along -n; heights are measured along +n
+  const toolA = make(n, hmin - ENGRAVE_DEPTH, hmax + 0.4);
+  const toolB = make([-n[0], -n[1], -n[2]], -hmax - ENGRAVE_DEPTH, -hmin + 0.4);
+  cs.delete();
+  return { toolA, toolB, height: H };
+}
+
+/** engrave `text` on each joint's main cut surface (both pieces) */
+function engraveJoints(ctx, A, B, plan) {
+  const text = String(ctx.label);
+  const up = ctx.up || [0, 0, 1];
+  const mesh = ctx.part.mesh;
+  let a = A, b = B, done = 0;
+  const sections = [];
+  if (plan.asm) {
+    plan.asm.joints.forEach((jt, j) => {
+      // the number does not need a sliding surface: prefer one, else the largest cut surface
+      const cap = plan.caps.filter((c) => c.joint === j).sort((x, y) => (y.sliding - x.sliding) || (y.area - x.area))[0];
+      if (cap) sections.push({ sec: csg.capSection(cap), joint: j, own: true });
+    });
+  } else if (plan.caps?.length) {
+    sections.push({ sec: csg.capSection(plan.caps[0]), joint: -1, own: true });
+  } else if (plan.section) {
+    sections.push({ sec: plan.section, joint: -1, own: false });
+  }
+  for (const s of sections) {
+    const pls = plan.placements.filter((p) => s.joint < 0 || p.joint === s.joint);
+    const r = Math.max(0, ...pls.map((p) => (p.spec || ctx.spec).diameter / 2 + (p.spec || ctx.spec).tolerance));
+    const tools = engraveTools(text, s.sec, pls.map((p) => p.point), r, up, s.sec.heightAt, mesh);
+    if (s.own) s.sec.cs.delete();
+    if (!tools) continue;
+    const a2 = a.subtract(tools.toolA), b2 = b.subtract(tools.toolB);
+    a.delete(); b.delete();
+    a = a2; b = b2;
+    tools.toolA.delete(); tools.toolB.delete();
+    done++;
+  }
+  return { A: a, B: b, engraved: done };
+}
+
 export function disposePlan(plan) {
   if (!plan) return;
   if (plan.planeSplit) { plan.planeSplit.A?.delete(); plan.planeSplit.B?.delete(); plan.planeSplit = null; }
@@ -260,21 +425,19 @@ export function disposePlan(plan) {
  * Perform the cut. Returns plain meshes {pos, tri} for A (selected side) and B.
  */
 export function performCut(ctx) {
-  const { part, sel, method, spec } = ctx;
+  const { part, method, spec } = ctx;
   const useConn = spec && spec.type !== 'none';
   const warnings = [];
+  const engrave = ctx.label !== undefined && ctx.label !== null && ctx.label !== '';
   if (method === 'membrane') {
-    const caps = computeCaps(part.mesh, sel);
-    if (!caps.length) throw new Error('La selezione non ha un bordo da tagliare.');
-    const pieces = splitByMask(part.mesh, sel, caps);
-    if (!useConn) return { A: pieces.A, B: pieces.B, warnings };
-    if (spec.type === 'dovetail') {
-      warnings.push('Coda di rondine non disponibile sul bordo naturale: usa il taglio a piano.');
-      return { A: pieces.A, B: pieces.B, warnings };
-    }
-    const plan = planConnectors({ ...ctx, caps });
-    if (plan.warning) warnings.push(plan.warning);
-    if (!plan.placements.length) return { A: pieces.A, B: pieces.B, warnings };
+    const plan = planConnectors({ ...ctx, spec: useConn && spec.type !== 'dovetail' ? spec : { ...spec, type: 'none' } });
+    if (spec?.type === 'dovetail') warnings.push('Coda di rondine non disponibile sul bordo naturale: usa il taglio a piano.');
+    if (!plan.caps.length) throw new Error('La selezione non ha un bordo da tagliare.');
+    if (plan.asm) warnings.push(...plan.asm.warnings);
+    if (plan.warning && useConn) warnings.push(plan.warning);
+    const pieces = splitByMask(part.mesh, plan.sel, plan.caps);
+    const result = { warnings, sel: plan.sel, moved: plan.asm?.moved.length || 0, joints: plan.asm?.joints.length || 0 };
+    if (!plan.placements.length && !engrave) return { A: pieces.A, B: pieces.B, ...result };
     let A, B;
     try {
       A = csg.toManifold(pieces.A);
@@ -282,13 +445,22 @@ export function performCut(ctx) {
     } catch (e) {
       A?.delete();
       warnings.push(e.message + ' Pezzi separati senza connettori.');
-      return { A: pieces.A, B: pieces.B, warnings };
+      return { A: pieces.A, B: pieces.B, ...result };
     }
     const used = plan.spec || spec;
-    const solids = csg.buildConnectorSolids(used, plan.placements);
-    const out = csg.applyConnectors(A, B, solids);
-    const r = { A: csg.fromManifold(out.A), B: csg.fromManifold(out.B), warnings, placements: plan.placements, spec: used, note: plan.note };
-    out.A.delete(); out.B.delete();
+    if (plan.placements.length) {
+      const solids = csg.buildConnectorSolids(used, plan.placements);
+      const out = csg.applyConnectors(A, B, solids);
+      A = out.A; B = out.B;
+    }
+    let engraved = 0;
+    if (engrave) {
+      const e = engraveJoints(ctx, A, B, plan);
+      A = e.A; B = e.B; engraved = e.engraved;
+      if (!engraved) warnings.push('Numero non inciso: la superficie di taglio è troppo piccola.');
+    }
+    const r = { A: csg.fromManifold(A), B: csg.fromManifold(B), ...result, placements: plan.placements, spec: plan.placements.length ? used : null, note: plan.note, engraved };
+    A.delete(); B.delete();
     return r;
   }
   // plane
@@ -310,7 +482,13 @@ export function performCut(ctx) {
       const out = csg.applyConnectors(A, B, solids, { whole: originalManifold(part).man });
       A = out.A; B = out.B;
     }
-    const r = { A: csg.fromManifold(A), B: csg.fromManifold(B), warnings, placements: plan.placements, spec: useConn && plan.placements.length ? used : null, note: plan.note };
+    let engraved = 0;
+    if (engrave && plan.section) {
+      const e = engraveJoints(ctx, A, B, plan);
+      A = e.A; B = e.B; engraved = e.engraved;
+      if (!engraved) warnings.push('Numero non inciso: la superficie di taglio è troppo piccola.');
+    }
+    const r = { A: csg.fromManifold(A), B: csg.fromManifold(B), warnings, placements: plan.placements, spec: useConn && plan.placements.length ? used : null, note: plan.note, engraved };
     A.delete(); B.delete();
     return r;
   } finally {

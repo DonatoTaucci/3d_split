@@ -41,6 +41,7 @@ const state = {
   plane: null, // {object, baseOrigin, normal}
   previewTimer: 0,
   previewSeq: 0,
+  nextJoint: 1,
   focus: 0,
   selName: null,
   wire: false,
@@ -172,6 +173,7 @@ function setModel(parts, name, zUp) {
   state.redo = [];
   state.fileName = name;
   state.zUp = zUp;
+  state.nextJoint = 1;
   partColorIdx = 0;
   parts.forEach((p, i) => { if (parts.length === 1 || p.color === undefined) p.color = PART_COLORS[i % PART_COLORS.length]; });
   applyUpAxis();
@@ -332,6 +334,7 @@ function applyHistory(e, isUndo) {
     state.parts = [];
     for (const p of to) { if (!p.object) addPart(p); else state.parts.push(p); }
     state.active = isUndo ? e.activeBefore : e.activeAfter;
+    if (e.joint) state.nextJoint = isUndo ? e.joint : e.joint + 1;
     applyExplode();
   } else if (e.type === 'seg') {
     restoreSeg(e.part, isUndo ? e.before : e.after);
@@ -342,8 +345,7 @@ function applyHistory(e, isUndo) {
 
 function refreshSelectionDisplay(part) {
   if (!part.object) return;
-  const hover = state.hover && state.hover.part === part ? state.hover.mask : null;
-  viewer.setSelectionFlags(part, part.sel, hover);
+  refreshSelectionFlagsOnly(part);
   drawSelectionOutline(part);
 }
 
@@ -629,8 +631,21 @@ function setHover(h) {
 }
 
 function refreshSelectionFlagsOnly(part) {
-  const hover = state.hover && state.hover.part === part ? state.hover.mask : null;
-  viewer.setSelectionFlags(part, part.sel, hover);
+  let hover = state.hover && state.hover.part === part ? state.hover.mask : null;
+  let alt = null;
+  const asm = part._asmView;
+  if (asm) {
+    // blue: border moved by the assembly correction; red: still colliding
+    if (asm.moved.length) {
+      hover = hover ? hover.slice() : new Uint8Array(part.mesh.nf);
+      for (const f of asm.moved) hover[f] = 1;
+    }
+    if (asm.blocked.length) {
+      alt = new Uint8Array(part.mesh.nf);
+      for (const f of asm.blocked) alt[f] = 1;
+    }
+  }
+  viewer.setSelectionFlags(part, part.sel, hover, alt);
 }
 
 let brushCursor = null;
@@ -1219,6 +1234,8 @@ $('btn-plane-move').onclick = () => toggleGizmo('translate');
 $('btn-plane-rotate').onclick = () => toggleGizmo('rotate');
 viewer.transform.addEventListener('dragging-changed', (e) => { if (!e.value && state.plane) { state.plane.base.copy(state.plane.object.position); $('plane-offset').value = 0; $('plane-offset-val').textContent = '0 mm'; } });
 $('chk-plane-only-sel').onchange = () => schedulePreview();
+$('chk-assembly').onchange = () => { $('chk-fixborder').disabled = !$('chk-assembly').checked; schedulePreview(); };
+$('chk-fixborder').onchange = () => schedulePreview();
 
 const CONN_LABELS = {
   'peg-round': ['Diametro', 'Lunghezza', 'Perno su'],
@@ -1303,8 +1320,39 @@ function schedulePreview() {
 function clearPreview() {
   for (const p of state.parts) {
     if (p._preview) { p.object?.remove(p._preview); p._preview.traverse((o) => { o.geometry?.dispose(); o.material?.dispose?.(); }); p._preview = null; }
+    if (p._asmView) { p._asmView = null; if (p.object) refreshSelectionFlagsOnly(p); }
   }
+  $('assembly-note').hidden = true;
   viewer.requestRender();
+}
+
+function showAssembly(part, asm, group) {
+  const note = $('assembly-note');
+  if (!asm) { note.hidden = true; return; }
+  part._asmView = { moved: asm.moved, blocked: asm.blocked };
+  refreshSelectionFlagsOnly(part);
+  const size = part.mesh.bounds.diag;
+  asm.joints.forEach((jt) => {
+    if (!jt.center) return;
+    const dir = new THREE.Vector3(...jt.axis).normalize();
+    const L = size * 0.14;
+    const origin = new THREE.Vector3(...jt.center).addScaledVector(dir, -L * 1.15);
+    const arrow = new THREE.ArrowHelper(dir, origin, L, jt.sliding ? 0x4ad295 : 0xffb066, L * 0.28, L * 0.14);
+    arrow.traverse((o) => { if (o.material) { o.material.depthTest = false; o.material.transparent = true; } o.renderOrder = 8; });
+    group.add(arrow);
+  });
+  let movedArea = 0, selArea = 0;
+  for (const f of asm.moved) movedArea += part.mesh.faceArea[f];
+  for (let f = 0; f < part.mesh.nf; f++) if (part.sel[f]) selArea += part.mesh.faceArea[f];
+  const n = asm.joints.length;
+  const worst = Math.max(0, ...asm.joints.map((j) => j.collisions));
+  const parts = [`${n === 1 ? 'Il pezzo si infila' : `${n} giunti: ogni pezzo si infila`} seguendo la freccia verde.`];
+  if (asm.moved.length) parts.push(`<span class="legend" style="background:#4fc3ff"></span>bordo corretto per poterlo montare (${selArea ? ((100 * movedArea) / selArea).toFixed(1) : 0}% della parte).`);
+  if (asm.blocked.length && worst > 0.015) parts.push(`<span class="legend" style="background:#ff4d6d"></span>zone che urtano ancora: correggile col pennello, togli quella parte dalla selezione o usa il taglio a piano.`);
+  if (asm.joints.some((j) => !j.sliding)) parts.push('Un bordo si avvolge troppo per uno scorrimento perfetto: lì il taglio resta curvo e senza perni.');
+  note.innerHTML = parts.join(' ');
+  note.classList.toggle('warn', worst > 0.015);
+  note.hidden = false;
 }
 
 async function updatePreview() {
@@ -1313,9 +1361,9 @@ async function updatePreview() {
   if (!part || !part.object) return;
   const spec = readSpec();
   const hasSel = part.sel.some((v) => v);
-  if ((state.method === 'membrane' && !hasSel) || (state.method === 'plane' && !state.plane) || spec.type === 'none') {
+  const assemblyOn = state.method === 'membrane' && $('chk-assembly').checked;
+  if ((state.method === 'membrane' && !hasSel) || (state.method === 'plane' && !state.plane) || (spec.type === 'none' && !assemblyOn)) {
     $('conn-auto').hidden = true;
-    if (state.method === 'membrane' && spec.type === 'none') return;
     return;
   }
   let plan;
@@ -1324,7 +1372,8 @@ async function updatePreview() {
   hint.textContent = 'Calcolo anteprima del taglio…';
   try {
     await geo.ensurePart(part);
-    plan = await geo.call('plan', { partId: part.id, sel: part.sel, method: state.method, plane: currentPlane(part), spec, onlySelected: $('chk-plane-only-sel').checked && hasSel });
+    if (assemblyOn) hint.textContent = 'Calcolo della direzione di montaggio… (su modelli grandi qualche secondo)';
+    plan = await geo.call('plan', { partId: part.id, sel: part.sel, method: state.method, plane: currentPlane(part), spec, onlySelected: $('chk-plane-only-sel').checked && hasSel, assembly: assemblyOn, fixBorder: $('chk-fixborder').checked });
   } catch (err) {
     if (seq === state.previewSeq) hint.textContent = err.message;
     return;
@@ -1342,9 +1391,10 @@ async function updatePreview() {
     g.add(l);
   }
   const used = plan.spec || spec;
-  for (const pl of plan.placements) g.add(connectorGhost(used, pl));
+  for (const pl of plan.placements) g.add(connectorGhost(pl.spec || used, pl));
   part._preview = g;
   part.object.add(g);
+  showAssembly(part, plan.assembly, g);
   if (plan.spec) showAutoSpec(plan.spec);
   updateConnUI();
   if (spec.type !== 'none') {
@@ -1399,9 +1449,17 @@ async function doSplit() {
       const t0 = performance.now();
       state.previewSeq++;
       await geo.ensurePart(part);
-      const res = await geo.call('cut', { partId: part.id, sel: part.sel, method: state.method, plane: currentPlane(part), spec, onlySelected: $('chk-plane-only-sel').checked && hasSel });
-      const nameA = state.selName ? capitalize(state.selName) : state.method === 'plane' && !hasSel ? `${part.name} (sopra)` : `${part.name} – parte`;
-      const nameB = state.method === 'plane' && !hasSel ? `${part.name} (sotto)` : `${part.name} – resto`;
+      const label = $('chk-engrave').checked ? state.nextJoint : null;
+      const res = await geo.call('cut', {
+        partId: part.id, sel: part.sel, method: state.method, plane: currentPlane(part), spec,
+        onlySelected: $('chk-plane-only-sel').checked && hasSel,
+        assembly: state.method === 'membrane' && $('chk-assembly').checked, fixBorder: $('chk-fixborder').checked,
+        label, up: screenUpIn(part),
+      });
+      const joint = state.nextJoint;
+      const baseA = state.selName ? capitalize(state.selName) : state.method === 'plane' && !hasSel ? `${part.name} (sopra)` : 'Pezzo';
+      const nameA = `${joint}. ${baseA}`;
+      const nameB = state.method === 'plane' && !hasSel ? `${part.name} (sotto)` : part.name;
       const wA = weld(res.A.pos, res.A.tri), wB = weld(res.B.pos, res.B.tri);
       const pA = new Part(nameA, wA.pos, wA.tri);
       const pB = new Part(nameB, wB.pos, wB.tri, { color: part.color });
@@ -1420,7 +1478,8 @@ async function doSplit() {
       state.parts.splice(idx, 1);
       addPart(pB, idx);
       addPart(pA, idx + 1);
-      pushUndo({ type: 'parts', before, after: state.parts.slice(), activeBefore: part, activeAfter: pA });
+      pushUndo({ type: 'parts', before, after: state.parts.slice(), activeBefore: part, activeAfter: pA, joint });
+      state.nextJoint = joint + 1;
       state.active = pA;
       state.smart = null;
       state.selName = null;
@@ -1430,6 +1489,8 @@ async function doSplit() {
       refreshAll();
       for (const w of res.warnings) toast(w, 'error', 7000);
       if (res.spec && res.note) toast(`Connettori: ${res.note}`, 'ok', 7000);
+      if (res.engraved) toast(`Numero ${joint} inciso sulle due facce del taglio.`, 'ok', 6000);
+      if (res.moved) toast(`Bordo corretto per il montaggio (${res.moved.toLocaleString('it-IT')} triangoli spostati).`, 'info', 6000);
       if (state.method === 'plane' && hasSel) {
         const selArea = selectedStats(part).area;
         if (pA.mesh.totalArea > selArea * 1.8 + part.mesh.totalArea * 0.02) {
@@ -1443,6 +1504,16 @@ async function doSplit() {
     console.error(err);
     toast(err.message || String(err), 'error', 8000);
   }
+}
+
+/** the screen's "up" direction in the part's coordinates: engraved numbers read upright as seen now */
+function screenUpIn(part) {
+  viewer.camera.updateMatrixWorld();
+  const up = new THREE.Vector3().setFromMatrixColumn(viewer.camera.matrixWorld, 1);
+  part.object.updateMatrixWorld();
+  const inv = part.object.matrixWorld.clone().invert();
+  up.transformDirection(inv);
+  return [up.x, up.y, up.z];
 }
 
 function capitalize(s) { return s.charAt(0).toUpperCase() + s.slice(1); }

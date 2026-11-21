@@ -378,14 +378,15 @@ export function sectionPrincipalAxis(polys) {
  * point: on the cut surface; axis: unit vector from A into B; hmin/hmax: surface height range
  * around the footprint along axis (0 for planar cuts).
  */
-export function buildConnectorSolids(spec, placements, extra = {}) {
+export function buildConnectorSolids(specIn, placements, extra = {}) {
   const w = getW();
   const M = w.Manifold;
   const segs = 48;
   const addA = [], subA = [], addB = [], subB = [], extras = [];
-  const r = spec.diameter / 2;
-  const tol = spec.tolerance;
   for (const pl of placements) {
+    const spec = pl.spec || specIn;
+    const r = spec.diameter / 2;
+    const tol = spec.tolerance;
     const axisAB = norm(pl.axis);
     const hmin = pl.hmin ?? 0, hmax = pl.hmax ?? 0;
     if (spec.type === 'peg-round' || spec.type === 'peg-square') {

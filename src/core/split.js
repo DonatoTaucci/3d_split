@@ -170,14 +170,16 @@ function relaxCap(P, verts, tris, n, iters = 160) {
 }
 
 /** Membrane caps for every boundary loop of the selection (no piece meshes). */
-export function computeCaps(mesh, mask) {
-  const loops = boundaryLoops(mesh, mask);
+export function computeCaps(mesh, mask, opts = {}) {
+  const loops = opts.loops || boundaryLoops(mesh, mask);
   const target = mesh.avgEdgeLen * 1.5;
-  const caps = loops.map((loop) => {
+  const caps = loops.map((loop, li) => {
     const n = loop.length;
     const P = new Float64Array(n * 3);
     for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) P[3 * i + k] = mesh.pos[3 * loop[i] + k];
-    const cap = buildCap(P, target);
+    // a custom builder (e.g. a height field along the slide axis) may replace the membrane
+    const custom = opts.build ? opts.build(P, li, target) : null;
+    const cap = custom || buildCap(P, target);
     const capPos = new Float64Array(n * 3 + cap.verts.length);
     capPos.set(P, 0);
     capPos.set(cap.verts, n * 3);
@@ -194,12 +196,17 @@ export function computeCaps(mesh, mask) {
       area += 0.5 * Math.hypot(cx, cy, cz);
     }
     const nl = Math.hypot(nx, ny, nz) || 1;
+    const mean = [nx / nl, ny / nl, nz / nl];
     return {
       loop,
+      loopIndex: li,
       loopPositions: P,
       capPositions: capPos,
       capTris: Uint32Array.from(T), // oriented like B's cap
-      normal: [nx / nl, ny / nl, nz / nl], // A -> B
+      normal: cap.axis || mean, // A -> B (the slide axis for height-field caps)
+      meanNormal: mean,
+      sliding: !!cap.axis,
+      joint: cap.joint ?? -1,
       centroid: cap.frame.centroid,
       perimeter: cap.frame.perimeter,
       area,

@@ -175,13 +175,17 @@ varying float vSel;`)
     base = mix(base, texelFetch(uPalette, c, 0).rgb, 0.85);
   }
   float s = floor(vSel + 0.5);
-  if (mod(s, 2.0) > 0.5) base = mix(base, uSelColor, 0.8);
-  else if (mod(floor(s / 2.0), 2.0) > 0.5) base = mix(base, uHoverColor, 0.5);
-  if (mod(floor(s / 4.0), 2.0) > 0.5) base = mix(base, uAltColor, 0.6);
-  if (uFocus > 0.5 && mod(s, 2.0) < 0.5) {
+  bool isSel = mod(s, 2.0) > 0.5;
+  bool isHov = mod(floor(s / 2.0), 2.0) > 0.5;
+  bool isAlt = mod(floor(s / 4.0), 2.0) > 0.5;
+  // focus view: dim or hide what is not selected (highlighted areas stay visible)
+  if (uFocus > 0.5 && !isSel && !isAlt && !isHov) {
     if (uFocus > 1.5) discard;
     base = mix(base, vec3(0.16, 0.17, 0.2), 0.8);
   }
+  if (isSel) base = mix(base, uSelColor, 0.8);
+  if (isHov) base = mix(base, uHoverColor, isSel ? 0.55 : 0.5);
+  if (isAlt) base = mix(base, uAltColor, 0.75);
   diffuseColor.rgb = base;
 }`);
     };
@@ -198,7 +202,7 @@ varying float vSel;`)
     const pos = new Float32Array(nf * 9);
     const nrm = new Float32Array(nf * 9);
     const vn = angleWeightedNormals(m);
-    const cosCrease = Math.cos((40 * Math.PI) / 180);
+    const cosCrease = Math.cos((30 * Math.PI) / 180);
     for (let f = 0; f < nf; f++) {
       const fnx = m.faceNormal[3 * f], fny = m.faceNormal[3 * f + 1], fnz = m.faceNormal[3 * f + 2];
       for (let k = 0; k < 3; k++) {
