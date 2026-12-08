@@ -354,3 +354,29 @@ test('clean cut of a patch in the middle of a large face (every grid row starts 
     part._manifold?.man.delete();
   }
 });
+
+test('gap between the pieces: the selected piece moves back, nothing overlaps, pegs stay attached', () => {
+  const part = { mesh };
+  const cut = cleanCutFor(part, hairSel, { resolution: 90 });
+  try {
+    const capArea = cut.caps.reduce((s, c) => s + c.area, 0);
+    const spec = { type: 'peg-square', auto: true, diameter: 5, length: 6, tolerance: 0.2, count: 1, maleOn: 'A' };
+    const tight = performCut({ part, sel: hairSel, method: 'membrane', spec: { type: 'none' }, cut });
+    const loose = performCut({ part, sel: hairSel, method: 'membrane', spec: { type: 'none' }, cut, gap: 0.3 });
+    const lost = raw(tight.A).vol - raw(loose.A).vol;
+    assert.ok(lost > 0.3 * capArea * 0.6 && lost < 0.3 * capArea * 1.5, `layer removed ${lost} for ${capArea} mm² of cut`);
+    const res = performCut({ part, sel: hairSel, method: 'membrane', spec, cut, gap: 0.3, label: 3, up: [0, 0, 1] });
+    assert.ok(res.placements.length >= 1);
+    const a = raw(res.A), b = raw(res.B);
+    assert.ok(a.closed && b.closed);
+    assert.equal(a.comps, 1, 'pegs still grow out of the piece');
+    assert.equal(b.comps, 1);
+    const ma = csg.toManifold(res.A), mb = csg.toManifold(res.B);
+    const both = ma.intersect(mb);
+    assert.ok(Math.abs(csg.manifoldVolume(both)) < 1e-3, `overlap ${csg.manifoldVolume(both)}`);
+    both.delete(); ma.delete(); mb.delete();
+  } finally {
+    disposeCleanCut(cut);
+    part._manifold?.man.delete();
+  }
+});

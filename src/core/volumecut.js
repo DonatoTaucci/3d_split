@@ -605,5 +605,27 @@ export function buildCutter(mesh, sel, opts = {}) {
     moved = { samples: m.flipped, fromA: m.movedA, fromB: m.movedB, mode: m.mode, skipped: m.skipped };
   }
   const k = marchingTets(f.g, f.phi);
-  return { ...k, voxel: f.g.h, grid: f.g, moved, field: opts.debug ? f : undefined };
+  return { ...k, voxel: f.g.h, grid: f.g, moved, phi: opts.keepField ? f.phi : undefined, field: opts.debug ? f : undefined };
+}
+
+/**
+ * The cutter moved inward by about `gap` (mm): the zero level of phi - gap * |grad phi|.
+ * Sample by sample the new field is never above the old one, so the new cutter lies inside
+ * the old one everywhere (a piece cut with it never touches the other piece, and still slides
+ * out the way the old one did).
+ */
+export function offsetCutter(grid, phi, gap) {
+  const { nx, ny, nz, h, size } = grid;
+  const sy = nx, sz = nx * ny;
+  const psi = new Float32Array(size).fill(-1);
+  for (let k = 1; k < nz - 1; k++) for (let j = 1; j < ny - 1; j++) {
+    let s = 1 + nx * (j + ny * k);
+    for (let i = 1; i < nx - 1; i++, s++) {
+      const v = phi[s];
+      const gx = phi[s + 1] - phi[s - 1], gy = phi[s + sy] - phi[s - sy], gz = phi[s + sz] - phi[s - sz];
+      const w = v - (gap * Math.sqrt(gx * gx + gy * gy + gz * gz)) / (2 * h);
+      psi[s] = w !== 0 ? w : -1e-6;
+    }
+  }
+  return marchingTets(grid, psi);
 }

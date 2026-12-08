@@ -118,7 +118,7 @@ self.onmessage = async (e) => {
         const p = getPart(data.partId);
         const cut = data.method === 'membrane' ? cachedClean(p, data) : null;
         if (cut) {
-          const res = performCut({ part: p, sel: data.sel, method: 'membrane', spec: data.spec, cut, label: data.label, up: data.up });
+          const res = performCut({ part: p, sel: data.sel, method: 'membrane', spec: data.spec, cut, label: data.label, up: data.up, gap: data.gap });
           result = { A: res.A, B: res.B, warnings: [...cut.warnings, ...res.warnings], spec: res.spec || null, note: res.note || null, engraved: res.engraved || 0, moved: cut.glueOnly ? 0 : cut.moved.length, joints: res.joints || 0, glued: res.glued || 0, clean: true, glueOnly: !!cut.glueOnly };
           transfer.push(res.A.pos.buffer, res.A.tri.buffer, res.B.pos.buffer, res.B.tri.buffer);
           break;

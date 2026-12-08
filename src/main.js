@@ -1123,6 +1123,7 @@ function setMethod(m) {
   state.method = m;
   document.querySelectorAll('[data-method]').forEach((b) => b.classList.toggle('active', b.dataset.method === m));
   $('plane-controls').hidden = m !== 'plane';
+  $('assembly-controls').hidden = m !== 'membrane';
   if (m === 'plane') {
     if (!state.plane && state.active) fitPlane();
   } else removePlane();
@@ -1471,6 +1472,7 @@ async function doSplit() {
         onlySelected: $('chk-plane-only-sel').checked && hasSel,
         assembly: state.method === 'membrane' && $('chk-assembly').checked, fixBorder: $('chk-fixborder').checked,
         label, up: screenUpIn(part),
+        gap: Math.min(1, Math.max(0, parseFloat($('cut-gap').value) || 0)),
       });
       const joint = state.nextJoint;
       const baseA = state.selName ? capitalize(state.selName) : state.method === 'plane' && !hasSel ? `${part.name} (sopra)` : 'Pezzo';

@@ -18,7 +18,8 @@ Tutto gira **nel browser**: i file non vengono caricati su nessun server.
 | **Altri strumenti** | ▱ Superficie (fino agli spigoli), 🖌 Pennello (aggiungi / Alt per togliere), ⬢ Corpo separato, Nuova/Aggiungi/Togli, Espandi/Riduci/Inverti |
 | **AI (facoltativa)** | Gemini online oppure un modello sul tuo computer con Ollama / LM Studio: *Riconosci e nomina le parti* (es. "capelli", "braccio destro") oppure scrivi cosa selezionare |
 | **Taglio** | *Bordo naturale* (taglio pulito): il pezzo viene tagliato dentro il volume lungo una superficie liscia che parte esattamente dal contorno della parte; i due pezzi hanno **la stessa identica faccia di taglio** (nessuna fessura, niente sporge dalla superficie esterna, i volumi si sommano esattamente). *Piano*: taglio piatto, regolabile con frecce/rotazione, stampabile senza supporti |
-| **Connettori** | Perno tondo, perno quadrato (anti-rotazione), sedi per magneti, coda di rondine scorrevole (solo piano), con anteprima |
+| **Connettori** | Perno tondo, perno quadrato (anti-rotazione), sedi per magneti, coda di rondine scorrevole (solo piano), con anteprima. Il gioco è già nel modello: il foro è più largo del perno della *Tolleranza* per lato (0,2 mm di default) e più profondo, e la punta del perno è smussata, quindi nello slicer non serve impostare niente |
+| **Gioco tra i pezzi** | Nel taglio a bordo naturale la faccia del pezzo staccato arretra della misura scelta (0,15 mm di default, 0 = facce a contatto): i pezzi si infilano o si incollano senza forzare anche dove il taglio è curvo. Il gioco è uniforme (misurato: 0,10 mm chiesti → 0,097–0,110 mm sul 90% della faccia) e i pezzi non si toccano mai |
 | **Pezzi montabili** | L'unico incastro è il perno. Il programma cerca la direzione in cui il pezzo si infila (freccia verde nell'anteprima), piega la superficie di taglio in modo che non abbia sottosquadri lungo quella direzione e mette tutti i perni paralleli a essa; se serve sposta un po' il bordo (in blu). Se il pezzo non si può infilare in linea retta perché il resto del modello è d'intralcio, il taglio segue esattamente la selezione, niente perni: i pezzi si incollano (le facce combaciano) |
 | **Numeri di montaggio** | Incide lo stesso numero progressivo sulle due facce di ogni taglio (leggibile dalla vista corrente) e lo mette nel nome del pezzo, per capire subito dove va |
 | **Misure automatiche** | Per ogni taglio calcola diametro, lunghezza e numero di connettori dalla forma della sezione e dallo spessore reale dei due pezzi (il foro non buca mai l'altro lato); per i magneti sceglie una misura standard (3×1 … 15×3 mm). Modificando a mano un valore si passa alle misure manuali |
@@ -41,7 +42,7 @@ Ogni taglio produce pezzi **chiusi (watertight)**; i connettori sono calcolati c
 Scorciatoie: `S` parte · `G` segmento · `U` superficie · `B` pennello · `C` corpo · `I` inverti · `+`/`-` espandi/riduci · `[`/`]` raggio pennello · `F` inquadra · `Esc` deseleziona · `Ctrl+Z`/`Ctrl+Y` annulla/ripeti.
 
 ### Consigli di stampa
-- Tolleranza del perno: 0,15–0,3 mm per lato (dipende dalla stampante: fai una prova).
+- Tolleranza del perno: 0,15–0,3 mm per lato (dipende dalla stampante: fai una prova). Gioco tra i pezzi: 0,1–0,2 mm in FDM, 0,05–0,1 mm in resina.
 - I magneti più comuni sono 6×3 mm o 5×2 mm: imposta diametro e spessore del magnete, la tolleranza viene aggiunta automaticamente.
 - Su figure piccole il collo può essere troppo sottile per un perno: in quel caso incolla i pezzi o taglia in un punto più spesso.
 

@@ -5,7 +5,7 @@
 // piece of A, its insertion direction (the cut surface must be a height field along it and the
 // rest of the model must not be in the way), and cap-like patches for connectors and numbers.
 import * as csg from './csg.js';
-import { buildCutter, chooseInsertionAxis } from './volumecut.js';
+import { buildCutter, chooseInsertionAxis, offsetCutter } from './volumecut.js';
 import { borderNeighbourhood, directionsAround, Collider } from './assembly.js';
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -375,7 +375,7 @@ export function cleanCut(mesh, man, id, sel, opts = {}) {
     axis = ch.axis; axisCost = ch.cost;
   }
   lap('axis');
-  const cutOpts = { resolution: opts.resolution ?? 160, minVoxel: opts.minVoxel ?? 0.2, maxSamples: opts.maxSamples, axis, keepBorder: opts.fixBorder === false };
+  const cutOpts = { resolution: opts.resolution ?? 160, minVoxel: opts.minVoxel ?? 0.2, maxSamples: opts.maxSamples, axis, keepBorder: opts.fixBorder === false, keepField: true };
   let K = buildCutter(mesh, sel, cutOpts);
   if (K.moved && !cutOpts.keepBorder && Math.max(K.moved.fromA, K.moved.fromB) > (opts.maxMoved ?? 0.25)) {
     // inserting it would take too much of the piece: keep the border and glue instead
@@ -398,5 +398,44 @@ export function cleanCut(mesh, man, id, sel, opts = {}) {
   }
   const { A, B, joints, caps, moved, fragments } = r;
   if (opts.debug) console.log('clean cut', JSON.stringify(times), 'glueOnly', glueOnly);
-  return { A, B, caps, joints, moved, warnings, axis: glueOnly ? null : axis, axisCost, voxel: K.voxel, fragments, glueOnly, times };
+  // the field stays with the cut: the gap between the faces is made from it at the end
+  const field = { grid: K.grid, phi: K.phi };
+  return { A, B, caps, joints, moved, warnings, axis: glueOnly ? null : axis, axisCost, voxel: K.voxel, fragments, glueOnly, field, times };
+}
+
+/**
+ * Piece A with its cut faces moved back by about `gap` mm, so the two pieces go together
+ * without forcing (B keeps the exact cut). Bits of A that the gap cuts loose are dropped.
+ * @returns a new manifold, or null when there is nothing to do
+ */
+export function gapPiece(cut, gap) {
+  if (!(gap > 0) || !cut.field?.phi) return null;
+  const w = csg.getW();
+  const K = offsetCutter(cut.field.grid, cut.field.phi, gap);
+  if (!K.tri.length) return null;
+  const idG = w.Manifold.reserveIDs(1);
+  let Km;
+  try {
+    const faceID = new Uint32Array(K.tri.length / 3);
+    for (let i = 0; i < faceID.length; i++) faceID[i] = i;
+    Km = csg.toManifold({ pos: K.pos, tri: K.tri }, { faceID, originalID: idG });
+  } catch {
+    return null;
+  }
+  const A = cut.A.intersect(Km);
+  Km.delete();
+  const comps = A.decompose();
+  if (comps.length < 2) { comps.forEach((c) => c.delete()); return A.isEmpty() ? (A.delete(), null) : A; }
+  const vols = comps.map((c) => Math.abs(csg.manifoldVolume(c)));
+  const thr = Math.max(2 * cut.voxel ** 3, Math.max(...vols) * 0.002);
+  const keep = [];
+  comps.forEach((c, i) => {
+    // whole shells of the model the gap did not touch are kept whatever their size
+    const touched = Array.from(c.getMesh().runOriginalID).includes(idG);
+    if (vols[i] >= thr || !touched) keep.push(c); else c.delete();
+  });
+  A.delete();
+  const out = w.Manifold.compose(keep);
+  keep.forEach((c) => c.delete());
+  return out;
 }

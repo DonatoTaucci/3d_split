@@ -3,7 +3,7 @@ import { boundaryLoops, loopFrame, computeCaps, splitByMask } from './split.js';
 import * as csg from './csg.js';
 import { autoConnectorSpec, availableDepths, describeSpec } from './autoconnect.js';
 import { planAssembly } from './assembly.js';
-import { cleanCut } from './cleancut.js';
+import { cleanCut, gapPiece } from './cleancut.js';
 import { textCrossSection, textAspect } from './digits.js';
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -68,6 +68,7 @@ export function disposeCleanCut(cut) {
   if (!cut) return;
   cut.A?.delete(); cut.B?.delete();
   cut.A = cut.B = null;
+  cut.field = null;
 }
 
 function footprintFromSection(sec, depth) {
@@ -472,11 +473,16 @@ function cutOnCleanCut(ctx, warnings, useConn, engrave) {
   // (no joint slides at all: the 'glued' summary says it once)
   if (plan.warning && useConn && cut.joints.some((j) => j.sliding)) warnings.push(plan.warning);
   if (cut.asm) warnings.push(...cut.asm.warnings);
-  // the cached pieces stay with the caller: work on new handles
-  let A = cut.A.translate([0, 0, 0]), B = cut.B.translate([0, 0, 0]);
+  // the cached pieces stay with the caller: work on new handles. With a gap, the selected
+  // piece's cut faces move back so the pieces go together without forcing.
+  const gap = Math.max(0, ctx.gap || 0);
+  let A = (gap > 0 && gapPiece(cut, gap)) || cut.A.translate([0, 0, 0]);
+  let B = cut.B.translate([0, 0, 0]);
   const used = plan.spec || spec;
   if (plan.placements.length) {
-    const solids = csg.buildConnectorSolids(used, plan.placements);
+    // pegs start deeper so they still grow out of the face that moved back
+    const pls = gap > 0 ? plan.placements.map((p) => ({ ...p, embed: (p.embed ?? 0) + gap + 0.1 })) : plan.placements;
+    const solids = csg.buildConnectorSolids(used, pls);
     const out = csg.applyConnectors(A, B, solids);
     A = out.A; B = out.B;
   }

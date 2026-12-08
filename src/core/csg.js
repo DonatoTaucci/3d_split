@@ -409,9 +409,22 @@ export function buildConnectorSolids(specIn, placements, extra = {}) {
         body.delete(); tip.delete();
         hole = M.cylinder(L + tol + 0.3 - (lo - 0.3), r + tol, r + tol, segs).translate([0, 0, lo - 0.3]);
       } else {
-        const body = M.cube([2 * r, 2 * r, L - z0]).translate([-r, -r, z0]);
-        peg = body;
-        hole = M.cube([2 * (r + tol), 2 * (r + tol), L + tol + 0.3 - (lo - 0.3)]).translate([-(r + tol), -(r + tol), lo - 0.3]);
+        // square = 4-sided cylinder (circumradius r·√2) turned by 45°; the tip is chamfered
+        // like the round peg so it finds the hole by itself
+        const sq = (h, ra, rb) => {
+          const c = M.cylinder(h, ra * Math.SQRT2, rb * Math.SQRT2, 4);
+          const t = c.rotate([0, 0, 45]);
+          c.delete();
+          return t;
+        };
+        const b0 = sq(L - ch - z0, r, r), body = b0.translate([0, 0, z0]);
+        const t0 = sq(ch + 0.05, r, r - ch), tip = t0.translate([0, 0, L - ch - 0.05]);
+        b0.delete(); t0.delete();
+        peg = body.add(tip);
+        body.delete(); tip.delete();
+        const h0 = sq(L + tol + 0.3 - (lo - 0.3), r + tol, r + tol);
+        hole = h0.translate([0, 0, lo - 0.3]);
+        h0.delete();
       }
       const pw = peg.transform(T), hw = hole.transform(T);
       peg.delete(); hole.delete();
