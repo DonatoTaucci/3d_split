@@ -17,9 +17,9 @@ Tutto gira **nel browser**: i file non vengono caricati su nessun server.
 | **Vedere cosa si stacca** | *Mostra: Tutto / Attenua resto / Solo selezione* evidenzia esattamente la porzione che verrà esportata |
 | **Altri strumenti** | ▱ Superficie (fino agli spigoli), 🖌 Pennello (aggiungi / Alt per togliere), ⬢ Corpo separato, Nuova/Aggiungi/Togli, Espandi/Riduci/Inverti |
 | **AI (facoltativa)** | Gemini online oppure un modello sul tuo computer con Ollama / LM Studio: *Riconosci e nomina le parti* (es. "capelli", "braccio destro") oppure scrivi cosa selezionare |
-| **Taglio** | *Bordo naturale*: la giunzione segue esattamente il contorno della parte (superficie di chiusura curva). *Piano*: taglio piatto, regolabile con frecce/rotazione, stampabile senza supporti |
+| **Taglio** | *Bordo naturale* (taglio pulito): il pezzo viene tagliato dentro il volume lungo una superficie liscia che parte esattamente dal contorno della parte; i due pezzi hanno **la stessa identica faccia di taglio** (nessuna fessura, niente sporge dalla superficie esterna, i volumi si sommano esattamente). *Piano*: taglio piatto, regolabile con frecce/rotazione, stampabile senza supporti |
 | **Connettori** | Perno tondo, perno quadrato (anti-rotazione), sedi per magneti, coda di rondine scorrevole (solo piano), con anteprima |
-| **Pezzi montabili** | Per ogni giunto calcola la direzione in cui il pezzo si infila (freccia verde nell'anteprima), costruisce la superficie di taglio senza sottosquadri lungo quella direzione e mette tutti i perni paralleli a essa. Con un controllo a raggi trova cosa urterebbe durante il montaggio: sposta automaticamente all'altro pezzo i bordi che si agganciano (in blu) e segnala in rosso ciò che urta ancora |
+| **Pezzi montabili** | L'unico incastro è il perno. Il programma cerca la direzione in cui il pezzo si infila (freccia verde nell'anteprima), piega la superficie di taglio in modo che non abbia sottosquadri lungo quella direzione e mette tutti i perni paralleli a essa; se serve sposta un po' il bordo (in blu). Se il pezzo non si può infilare in linea retta perché il resto del modello è d'intralcio, il taglio segue esattamente la selezione, niente perni: i pezzi si incollano (le facce combaciano) |
 | **Numeri di montaggio** | Incide lo stesso numero progressivo sulle due facce di ogni taglio (leggibile dalla vista corrente) e lo mette nel nome del pezzo, per capire subito dove va |
 | **Misure automatiche** | Per ogni taglio calcola diametro, lunghezza e numero di connettori dalla forma della sezione e dallo spessore reale dei due pezzi (il foro non buca mai l'altro lato); per i magneti sceglie una misura standard (3×1 … 15×3 mm). Modificando a mano un valore si passa alle misure manuali |
 | **Riparazione** | Chiude i buchi, rimuove i triangoli non-manifold, riorienta le normali |
@@ -35,7 +35,7 @@ Ogni taglio produce pezzi **chiusi (watertight)**; i connettori sono calcolati c
    - Se la parte è fatta di più colori (es. un busto con veste, maniche e ciocche), premi *Riconosci parti*, passa a 🧩 *Segmento* e clicca i colori uno per uno.
    - Se un colore è troppo grande, premi ✂ accanto al segmento: solo quella zona viene ridivisa.
    - Con *Mostra → Solo selezione* vedi esattamente il pezzo che verrà staccato.
-4. Scegli **Bordo naturale** o **Piano** e il connettore. Con *Pezzi montabili* attivo l'anteprima mostra la freccia verde (direzione di inserimento), in blu i bordi corretti e in rosso le zone che urterebbero ancora: correggile col pennello o con il taglio a piano prima di separare. Con *Misure automatiche* attivo, il riquadro arancione indica cosa è stato scelto (es. "2 perni Ø 3 mm, lunghezza 5 mm") e le sagome arancioni dove verranno messi.
+4. Scegli **Bordo naturale** o **Piano** e il connettore. Con *Pezzi montabili* attivo l'anteprima mostra la freccia verde (direzione di inserimento) e in blu i bordi spostati per poterlo montare; la nota sotto dice se ci saranno i perni o se il pezzo va incollato. Sui modelli grandi l'anteprima del taglio pulito richiede fino a mezzo minuto. Con *Misure automatiche* attivo, il riquadro arancione indica cosa è stato scelto (es. "2 perni Ø 3 mm, lunghezza 5 mm") e le sagome arancioni dove verranno messi.
 5. **✂ Separa parte**. Puoi continuare a dividere qualsiasi pezzo, usare *Esplodi* per vederli separati, e infine **Esporta**.
 
 Scorciatoie: `S` parte · `G` segmento · `U` superficie · `B` pennello · `C` corpo · `I` inverti · `+`/`-` espandi/riduci · `[`/`]` raggio pennello · `F` inquadra · `Esc` deseleziona · `Ctrl+Z`/`Ctrl+Y` annulla/ripeti.
@@ -120,6 +120,8 @@ src/
     split.js         anelli di bordo, superfici di chiusura curve, riempimento buchi
     csg.js           taglio a piano e connettori con manifold-3d
     cutter.js        pipeline di taglio (piano/bordo naturale + connettori + numeri incisi)
+    volumecut.js     taglio pulito nel volume: campo di distanza, direzione di montaggio, marching tetrahedra
+    cleancut.js      pezzi del taglio pulito (booleane), giunti, direzione di inserimento, fallback a colla
     assembly.js      direzione di montaggio, superfici scorrevoli, controllo collisioni, correzione bordi
     autoconnect.js   misure automatiche dei connettori
     digits.js        cifre incise
@@ -137,11 +139,12 @@ tests/               test automatici (node:test)
 - **Clic → parte**: PageRank personalizzato sul grafo delle zone a partire dal punto cliccato, poi "sweep cut" che cerca il bordo con il miglior rapporto isoperimetrico (bordo corto o molto concavo rispetto all'area). I minimi locali diventano le alternative proposte.
 - **Riconoscimento automatico**: bisezione spettrale ricorsiva (vettori di Fiedler) con lo stesso criterio di taglio.
 - **Bordo preciso**: il confine tra zone viene rifinito triangolo per triangolo con un watershed minimax che lo fa scorrere sul fondo della piega.
-- **Taglio a bordo naturale**: ogni anello di bordo viene chiuso con una membrana (anelli concentrici rilassati verso una superficie minima), condivisa dai due pezzi così combaciano perfettamente.
+- **Taglio pulito (bordo naturale)**: una griglia di campioni attorno alla parte (allineata alla direzione di montaggio) sa cosa è pieno (numero di avvolgimento, votato su tre direzioni) e quanto dista dalla parte e dal resto; il campo (dB−dA)/(dA+dB) è positivo dalla parte della selezione e nullo a metà, cioè proprio sul bordo. Il campo viene rilassato (armonico) per una superficie calma, poi ogni colonna lungo l'asse di montaggio deve leggere "pezzo, poi resto" così il pezzo si sfila in linea retta. Lo zero del campo (marching tetrahedra) è una forma chiusa K e i pezzi sono M ∩ K e M − K (booleane esatte di manifold-3d): le due facce di taglio sono la stessa superficie.
 
 ## Limiti noti
 - Su mesh molto grandi (2 milioni di triangoli) caricamento e analisi richiedono alcuni secondi; il taglio a piano con connettori 10–20 s.
 - Se due parti si fondono senza piega né strozzatura (es. capelli e viso scolpiti come un'unica superficie) la geometria da sola non può separarle con precisione: usa l'AI, il pennello o il taglio a piano.
 - La coda di rondine è disponibile solo con il taglio a piano.
-- Un pezzo che avvolge il resto (es. una veste attorno al busto) non può sfilarsi in nessuna direzione: il programma sposta i bordi che si agganciano finché può (al massimo il 40% del pezzo) e segnala in rosso il resto; dove il taglio non può essere scorrevole non mette perni (meglio incollare).
+- Un pezzo che avvolge il resto (es. una veste attorno al busto) spesso non può sfilarsi in nessuna direzione: allora il taglio segue esattamente la selezione e i pezzi vanno incollati (le facce combaciano comunque).
+- La superficie di taglio pulito ha la risoluzione della griglia (circa 1/160 della parte): dove corre parallela alla direzione di montaggio può avere piccoli gradini, identici sui due pezzi.
 - Su sezioni molto sottili (pochi mm) non c'è spazio per perni o numeri incisi.

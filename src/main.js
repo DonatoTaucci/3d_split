@@ -1333,7 +1333,7 @@ function showAssembly(part, asm, group) {
   refreshSelectionFlagsOnly(part);
   const size = part.mesh.bounds.diag;
   asm.joints.forEach((jt) => {
-    if (!jt.center) return;
+    if (!jt.center || asm.glueOnly) return; // glued: no direction to show
     const dir = new THREE.Vector3(...jt.axis).normalize();
     const L = size * 0.14;
     const origin = new THREE.Vector3(...jt.center).addScaledVector(dir, -L * 1.15);
@@ -1346,12 +1346,22 @@ function showAssembly(part, asm, group) {
   for (let f = 0; f < part.mesh.nf; f++) if (part.sel[f]) selArea += part.mesh.faceArea[f];
   const n = asm.joints.length;
   const worst = Math.max(0, ...asm.joints.map((j) => j.collisions));
-  const parts = [`${n === 1 ? 'Il pezzo si infila' : `${n} giunti: ogni pezzo si infila`} seguendo la freccia verde.`];
-  if (asm.moved.length) parts.push(`<span class="legend" style="background:#4fc3ff"></span>bordo corretto per poterlo montare (${selArea ? ((100 * movedArea) / selArea).toFixed(1) : 0}% della parte).`);
-  if (asm.blocked.length && worst > 0.015) parts.push(`<span class="legend" style="background:#ff4d6d"></span>zone che urtano ancora: correggile col pennello, togli quella parte dalla selezione o usa il taglio a piano.`);
-  if (asm.joints.some((j) => !j.sliding)) parts.push('Un bordo si avvolge troppo per uno scorrimento perfetto: lì il taglio resta curvo e senza perni.');
+  const sliding = asm.joints.filter((j) => j.sliding).length;
+  const parts = [];
+  if (asm.clean) {
+    parts.push('Taglio pulito: le due facce combaciano esattamente.');
+    if (sliding) parts.push(`${sliding === n ? (n === 1 ? 'Il pezzo si infila' : 'Ogni giunto si infila') : `${sliding} giunti su ${n} si infilano`} seguendo la freccia verde, con i perni paralleli.`);
+    if (asm.glueOnly) parts.push('Il pezzo non si può infilare in linea retta (il resto del modello è d\'intralcio): il taglio segue esattamente la selezione, niente perni, i pezzi si incollano.');
+    else if (sliding < n) parts.push(`${n - sliding === 1 ? 'Un giunto non si infila' : `${n - sliding} giunti non si infilano`} in linea retta (freccia arancione): lì niente perni, i pezzi si incollano.`);
+  } else {
+    parts.push(`${n === 1 ? 'Il pezzo si infila' : `${n} giunti: ogni pezzo si infila`} seguendo la freccia verde.`);
+  }
+  if (asm.moved.length && movedArea >= selArea * 0.001) parts.push(`<span class="legend" style="background:#4fc3ff"></span>bordo corretto per poterlo montare (${selArea ? ((100 * movedArea) / selArea).toFixed(1) : 0}% della parte).`);
+  if (!asm.clean && asm.blocked.length && worst > 0.015) parts.push(`<span class="legend" style="background:#ff4d6d"></span>zone che urtano ancora: correggile col pennello, togli quella parte dalla selezione o usa il taglio a piano.`);
+  if (!asm.clean && asm.joints.some((j) => !j.sliding)) parts.push('Un bordo si avvolge troppo per uno scorrimento perfetto: lì il taglio resta curvo e senza perni.');
+  for (const w of asm.warnings || []) if (asm.clean) parts.push(w);
   note.innerHTML = parts.join(' ');
-  note.classList.toggle('warn', worst > 0.015);
+  note.classList.toggle('warn', asm.clean ? sliding < n : worst > 0.015);
   note.hidden = false;
 }
 
@@ -1366,17 +1376,23 @@ async function updatePreview() {
     $('conn-auto').hidden = true;
     return;
   }
+  // one preview at a time: the worker would otherwise queue a heavy cut for every click
+  if (state.previewBusy) { state.previewAgain = true; return; }
   let plan;
   const seq = ++state.previewSeq;
   const hint = $('conn-hint');
   hint.textContent = 'Calcolo anteprima del taglio…';
+  state.previewBusy = true;
   try {
     await geo.ensurePart(part);
-    if (assemblyOn) hint.textContent = 'Calcolo della direzione di montaggio… (su modelli grandi qualche secondo)';
+    if (state.method === 'membrane') hint.textContent = 'Calcolo del taglio pulito e della direzione di montaggio… (sui modelli grandi fino a mezzo minuto)';
     plan = await geo.call('plan', { partId: part.id, sel: part.sel, method: state.method, plane: currentPlane(part), spec, onlySelected: $('chk-plane-only-sel').checked && hasSel, assembly: assemblyOn, fixBorder: $('chk-fixborder').checked });
   } catch (err) {
     if (seq === state.previewSeq) hint.textContent = err.message;
     return;
+  } finally {
+    state.previewBusy = false;
+    if (state.previewAgain) { state.previewAgain = false; schedulePreview(); }
   }
   if (seq !== state.previewSeq || part !== state.active || !part.object) return; // stale
   clearPreview();
@@ -1445,7 +1461,7 @@ async function doSplit() {
   const hasSel = part.sel.some((v) => v);
   if (state.method === 'membrane' && !hasSel) { toast('Seleziona prima una parte.', 'error'); return; }
   try {
-    await busy('Taglio in corso…', async () => {
+    await busy(state.method === 'membrane' ? 'Taglio pulito in corso… (sui modelli grandi fino a mezzo minuto)' : 'Taglio in corso…', async () => {
       const t0 = performance.now();
       state.previewSeq++;
       await geo.ensurePart(part);
@@ -1460,7 +1476,9 @@ async function doSplit() {
       const baseA = state.selName ? capitalize(state.selName) : state.method === 'plane' && !hasSel ? `${part.name} (sopra)` : 'Pezzo';
       const nameA = `${joint}. ${baseA}`;
       const nameB = state.method === 'plane' && !hasSel ? `${part.name} (sotto)` : part.name;
-      const wA = weld(res.A.pos, res.A.tri), wB = weld(res.B.pos, res.B.tri);
+      // clean cuts come out of the boolean engine already indexed: welding could merge the
+      // tiny edges where the cut meets the surface
+      const wA = res.clean ? res.A : weld(res.A.pos, res.A.tri), wB = res.clean ? res.B : weld(res.B.pos, res.B.tri);
       const pA = new Part(nameA, wA.pos, wA.tri);
       const pB = new Part(nameB, wB.pos, wB.tri, { color: part.color });
       pA.color = PART_COLORS[(state.parts.length + 1) % PART_COLORS.length];
@@ -1490,7 +1508,8 @@ async function doSplit() {
       for (const w of res.warnings) toast(w, 'error', 7000);
       if (res.spec && res.note) toast(`Connettori: ${res.note}`, 'ok', 7000);
       if (res.engraved) toast(`Numero ${joint} inciso sulle due facce del taglio.`, 'ok', 6000);
-      if (res.moved) toast(`Bordo corretto per il montaggio (${res.moved.toLocaleString('it-IT')} triangoli spostati).`, 'info', 6000);
+      if (res.moved && res.moved > selectedStats(part).n * 0.002) toast(`Bordo corretto per il montaggio (${res.moved.toLocaleString('it-IT')} triangoli spostati).`, 'info', 6000);
+      if (res.clean && res.glued) toast(res.glued === res.joints ? 'Taglio pulito senza perni: il pezzo non si infila in linea retta, va incollato (le facce combaciano).' : `${res.glued} giunti su ${res.joints} senza perni: lì si incolla.`, 'info', 8000);
       if (state.method === 'plane' && hasSel) {
         const selArea = selectedStats(part).area;
         if (pA.mesh.totalArea > selArea * 1.8 + part.mesh.totalArea * 0.02) {

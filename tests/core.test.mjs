@@ -7,7 +7,7 @@ import { weld, MeshData } from '../src/core/meshdata.js';
 import { analyzeMesh } from '../src/core/patches.js';
 import { smartSelect, autoSegment, refineFaceLabels, cleanFaceMask } from '../src/core/segment.js';
 import { splitByMask } from '../src/core/split.js';
-import { fitPlaneToSelection, performCut } from '../src/core/cutter.js';
+import { fitPlaneToSelection, performCut, cleanCutFor, disposeCleanCut } from '../src/core/cutter.js';
 import { repairMesh } from '../src/core/repair.js';
 import { parse3MF } from '../src/io/threemf.js';
 import { to3MF } from '../src/io/exporters.js';
@@ -232,4 +232,125 @@ test('outline untangling removes small zig-zags but not real overlaps', () => {
   assert.ok(untangle(zig, 1.0), 'small tangle fixed');
   const eight = Array.from({ length: 200 }, (_, i) => { const t = (i / 200) * Math.PI * 2; return [Math.sin(t) * 10, Math.sin(t) * Math.cos(t) * 10]; });
   assert.equal(untangle(eight, 1.0), null, 'figure eight is a real overlap');
+});
+
+// --- clean natural-border cut (volume field + booleans) ------------------------------------
+
+const peg = { type: 'peg-round', auto: true, diameter: 5, length: 6, tolerance: 0.2, count: 1, maleOn: 'A' };
+const raw = (m) => { const md = new MeshData(m.pos, m.tri); return { closed: md.isClosed(), comps: md.numComponents, vol: md.signedVolume(), area: md.totalArea }; };
+
+test('clean cut: closed pieces, nothing lost or added, one sliding joint', () => {
+  const part = { mesh };
+  const cut = cleanCutFor(part, hairSel, { resolution: 90 });
+  try {
+    const res = performCut({ part, sel: hairSel, method: 'membrane', spec: { type: 'none' }, cut });
+    const a = raw(res.A), b = raw(res.B), m = mesh.signedVolume();
+    assert.ok(a.closed && b.closed, 'both pieces closed');
+    assert.equal(a.comps, 1);
+    assert.equal(b.comps, 1);
+    // the two mating faces are the same surface: volumes add up exactly
+    assert.ok(Math.abs(a.vol + b.vol - m) < m * 1e-5, `volumes ${a.vol} + ${b.vol} vs ${m}`);
+    // and each piece carries the whole cut surface
+    const capArea = cut.caps.reduce((s, c) => s + c.area, 0);
+    assert.ok(Math.abs(a.area + b.area - mesh.totalArea - 2 * capArea) < capArea * 0.02, 'cut surface on both sides');
+    assert.equal(cut.joints.length, 1);
+    assert.ok(cut.joints[0].sliding, 'the hair can be pushed on');
+    assert.ok(cut.joints[0].axis[2] < -0.8, `pulled up: axis ${cut.joints[0].axis}`);
+  } finally {
+    disposeCleanCut(cut);
+    part._manifold?.man.delete();
+  }
+});
+
+test('clean cut: pegs parallel to the insertion axis and engraved number, pieces closed', () => {
+  const part = { mesh };
+  const cut = cleanCutFor(part, hairSel, { resolution: 90 });
+  try {
+    const plan = planConnectors({ part, sel: hairSel, method: 'membrane', spec: peg, preview: true, cut });
+    assert.ok(plan.placements.length >= 1, plan.warning || 'no pegs');
+    const ax = cut.joints[0].axis;
+    for (const p of plan.placements) assert.ok(p.axis[0] * ax[0] + p.axis[1] * ax[1] + p.axis[2] * ax[2] > 0.9999);
+    const res = performCut({ part, sel: hairSel, method: 'membrane', spec: peg, cut, label: 7, up: [0, 0, 1] });
+    assert.equal(res.engraved, 1);
+    assert.equal(res.glued, 0);
+    const a = raw(res.A), b = raw(res.B);
+    assert.ok(a.closed && b.closed);
+    assert.equal(a.comps, 1);
+    assert.equal(b.comps, 1);
+    // the cached pieces are still usable (the preview's cut is reused by the final one)
+    assert.ok(cut.A.numTri() > 0 && cut.B.numTri() > 0);
+  } finally {
+    disposeCleanCut(cut);
+    part._manifold?.man.delete();
+  }
+});
+
+test('clean cut can keep the selected border exactly', () => {
+  const part = { mesh };
+  const cut = cleanCutFor(part, hairSel, { resolution: 90, fixBorder: false });
+  try {
+    let n = 0;
+    for (let f = 0; f < mesh.nf; f++) if (hairSel[f]) n++;
+    assert.ok(cut.moved.length < n * 0.01, `moved ${cut.moved.length} of ${n}`);
+  } finally {
+    disposeCleanCut(cut);
+    part._manifold?.man.delete();
+  }
+});
+
+test('clean cut of the end of a bar: the grid starts inside the model, the cut is still right', () => {
+  // the sampling grid only covers the selection, so its rows begin inside the rest of the bar
+  const w = csg.getW();
+  const cube = w.Manifold.cube([100, 12, 12], true);
+  const fine = cube.refine(40);
+  const m = csg.fromManifold(fine);
+  cube.delete(); fine.delete();
+  const ww = weld(m.pos, m.tri);
+  const bar = new MeshData(ww.pos, ww.tri);
+  const sel = new Uint8Array(bar.nf);
+  for (let f = 0; f < bar.nf; f++) sel[f] = bar.faceCenter[3 * f] > 30 ? 1 : 0;
+  const part = { mesh: bar };
+  const cut = cleanCutFor(part, sel, { resolution: 90 });
+  try {
+    const res = performCut({ part, sel, method: 'membrane', spec: { type: 'none' }, cut });
+    const a = raw(res.A), b = raw(res.B);
+    assert.ok(a.closed && b.closed, 'both pieces closed');
+    assert.equal(a.comps, 1);
+    assert.equal(b.comps, 1);
+    assert.ok(Math.abs(a.vol - 20 * 144) < 20 * 144 * 0.06, `end piece volume ${a.vol}`);
+    assert.equal(cut.joints.length, 1);
+    assert.ok(cut.joints[0].sliding, 'the end can be pulled off');
+    assert.ok(Math.abs(cut.joints[0].axis[0]) > 0.95, `along the bar: ${cut.joints[0].axis}`);
+  } finally {
+    disposeCleanCut(cut);
+    part._manifold?.man.delete();
+  }
+});
+
+test('clean cut of a patch in the middle of a large face (every grid row starts inside)', () => {
+  const w = csg.getW();
+  const cube = w.Manifold.cube([60, 60, 60], true);
+  const fine = cube.refine(60);
+  const m = csg.fromManifold(fine);
+  cube.delete(); fine.delete();
+  const ww = weld(m.pos, m.tri);
+  const box = new MeshData(ww.pos, ww.tri);
+  const C = box.faceCenter;
+  const sel = new Uint8Array(box.nf);
+  for (let f = 0; f < box.nf; f++) sel[f] = C[3 * f + 2] > 29.9 && Math.hypot(C[3 * f], C[3 * f + 1]) < 8 ? 1 : 0;
+  const part = { mesh: box };
+  const cut = cleanCutFor(part, sel, { resolution: 90 });
+  try {
+    const res = performCut({ part, sel, method: 'membrane', spec: { type: 'none' }, cut });
+    const a = raw(res.A), b = raw(res.B);
+    assert.ok(a.closed && b.closed, 'both pieces closed');
+    assert.equal(a.comps, 1);
+    assert.equal(b.comps, 1);
+    // a dome under the patch: about a half ball of radius 8
+    assert.ok(a.vol > 300 && a.vol < 3000, `patch piece volume ${a.vol}`);
+    assert.ok(Math.abs(a.vol + b.vol - 216000) < 216000 * 1e-5, 'volumes add up');
+  } finally {
+    disposeCleanCut(cut);
+    part._manifold?.man.delete();
+  }
 });

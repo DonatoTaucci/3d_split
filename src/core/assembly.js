@@ -191,7 +191,7 @@ export function projectLoop(pts, axis, opts = {}) {
 }
 
 /** Fibonacci directions in the cap of half-angle `maxAngle` around `center` */
-function directionsAround(center, maxAngle, count) {
+export function directionsAround(center, maxAngle, count) {
   const { u, v, n } = basisFor(center);
   const out = [n];
   const cosMax = Math.cos(maxAngle);

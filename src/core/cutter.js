@@ -3,6 +3,7 @@ import { boundaryLoops, loopFrame, computeCaps, splitByMask } from './split.js';
 import * as csg from './csg.js';
 import { autoConnectorSpec, availableDepths, describeSpec } from './autoconnect.js';
 import { planAssembly } from './assembly.js';
+import { cleanCut } from './cleancut.js';
 import { textCrossSection, textAspect } from './digits.js';
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -52,6 +53,21 @@ export function originalManifold(part) {
 
 export function disposePartManifold(part) {
   if (part._manifold) { part._manifold.man.delete(); part._manifold = null; }
+}
+
+/**
+ * Clean natural-border cut of a part (see cleancut.js): exact pieces A / B with identical mating
+ * faces, plus the joints read back from the cut surface. Throws when the mesh is not a closed solid.
+ */
+export function cleanCutFor(part, sel, opts = {}) {
+  const { man, id } = originalManifold(part);
+  return cleanCut(part.mesh, man, id, sel, opts);
+}
+
+export function disposeCleanCut(cut) {
+  if (!cut) return;
+  cut.A?.delete(); cut.B?.delete();
+  cut.A = cut.B = null;
 }
 
 function footprintFromSection(sec, depth) {
@@ -208,6 +224,7 @@ export function planConnectors(ctx) {
   const { part, sel, method, plane, spec } = ctx;
   const mesh = part.mesh;
   const res = { placements: [], outline: [], warning: null };
+  if (method === 'membrane' && ctx.cut) return planOnCleanCut(ctx, res);
   if (method === 'membrane') {
     let caps;
     if (ctx.assembly !== false) {
@@ -269,15 +286,36 @@ export function planConnectors(ctx) {
   return res;
 }
 
+/** connectors on the clean cut (ctx.cut, from cleanCutFor) */
+function planOnCleanCut(ctx, res) {
+  const { cut, spec } = ctx;
+  res.caps = cut.caps;
+  res.joints = cut.joints;
+  res.sel = ctx.sel;
+  res.clean = true;
+  for (const c of cut.caps) {
+    for (const P of [c.loopPositions, ...(c.holes || [])]) {
+      const line = [];
+      for (let i = 0; i < P.length; i += 3) line.push([P[i], P[i + 1], P[i + 2]]);
+      res.outline.push(line);
+    }
+  }
+  if (!cut.caps.length) { res.warning = 'La selezione non ha un bordo da tagliare (è un corpo intero?).'; return res; }
+  if (!spec || spec.type === 'none') return res;
+  if (spec.type === 'dovetail') { res.warning = 'La coda di rondine richiede il taglio a piano.'; return res; }
+  return placeOnJoints(ctx, res);
+}
+
 /**
  * Connectors on every sliding cut surface of every joint, all parallel to the joint's
  * slide axis (so the piece can actually be pushed on), each sized for its own section.
  */
 function placeOnJoints(ctx, res) {
-  const { caps, asm } = res;
+  const { caps } = res;
+  const joints = res.joints || res.asm.joints;
   const notes = [];
   let mainSpec = null, mainArea = -1, tooSmallDepth = 0;
-  asm.joints.forEach((jt, j) => {
+  joints.forEach((jt, j) => {
     const jc = caps.filter((c) => c.joint === j && c.sliding).sort((a, b) => b.area - a.area).slice(0, 8);
     let placed = 0;
     for (const cap of jc) {
@@ -291,15 +329,19 @@ function placeOnJoints(ctx, res) {
       placed += mp.placements.length;
       if (cap.area > mainArea) { mainArea = cap.area; mainSpec = d.spec; res.note = d.note; res.maxDepth = d.maxDepth; }
     }
-    if (!placed && jc.length) notes.push(`giunto ${j + 1}: sezione troppo stretta per un connettore`);
-    if (!jc.length) notes.push(`giunto ${j + 1}: il taglio non è scorrevole, nessun connettore`);
+    const name = joints.length > 1 ? `giunto ${j + 1}: ` : '';
+    if (!placed && jc.length) notes.push(`${name}sezione troppo stretta per un connettore`);
+    if (!jc.length) notes.push(`${name}il pezzo non si infila in linea retta, quindi niente perno: va incollato`);
   });
   if (mainSpec && ctx.spec.auto) res.spec = mainSpec;
   if (res.placements.length) {
     const n = res.placements.length;
     const extra = n > (mainSpec?.count || 1) ? ` (in totale ${n} connettori su ${new Set(res.placements.map((p) => p.joint)).size} giunti)` : '';
     res.note = (res.note || describeSpec(mainSpec)) + extra;
-  } else if (!res.warning) res.warning = tooSmallDepth > 0 ? tooSmall(ctx.spec, tooSmallDepth) : 'Nessuna superficie di taglio adatta ai connettori.';
+  } else if (!res.warning) {
+    res.warning = tooSmallDepth > 0 ? tooSmall(ctx.spec, tooSmallDepth)
+      : notes.length ? `Nessun connettore: ${notes.join('; ')}.` : 'Nessuna superficie di taglio adatta ai connettori.';
+  }
   if (notes.length && res.placements.length) res.note += ` · ${notes.join('; ')}`;
   return res;
 }
@@ -389,8 +431,9 @@ function engraveJoints(ctx, A, B, plan) {
   const mesh = ctx.part.mesh;
   let a = A, b = B, done = 0;
   const sections = [];
-  if (plan.asm) {
-    plan.asm.joints.forEach((jt, j) => {
+  const joints = plan.joints || plan.asm?.joints;
+  if (joints) {
+    joints.forEach((jt, j) => {
       // the number does not need a sliding surface: prefer one, else the largest cut surface
       const cap = plan.caps.filter((c) => c.joint === j).sort((x, y) => (y.sliding - x.sliding) || (y.area - x.area))[0];
       if (cap) sections.push({ sec: csg.capSection(cap), joint: j, own: true });
@@ -421,6 +464,38 @@ export function disposePlan(plan) {
   if (plan.section) { plan.section.cs.delete(); plan.section = null; }
 }
 
+/** final pieces of a clean cut: connectors and numbers on the exact pieces */
+function cutOnCleanCut(ctx, warnings, useConn, engrave) {
+  const { spec, cut } = ctx;
+  const plan = planConnectors({ ...ctx, spec: useConn && spec.type !== 'dovetail' ? spec : { ...spec, type: 'none' } });
+  if (spec?.type === 'dovetail') warnings.push('Coda di rondine non disponibile sul bordo naturale: usa il taglio a piano.');
+  // (no joint slides at all: the 'glued' summary says it once)
+  if (plan.warning && useConn && cut.joints.some((j) => j.sliding)) warnings.push(plan.warning);
+  if (cut.asm) warnings.push(...cut.asm.warnings);
+  // the cached pieces stay with the caller: work on new handles
+  let A = cut.A.translate([0, 0, 0]), B = cut.B.translate([0, 0, 0]);
+  const used = plan.spec || spec;
+  if (plan.placements.length) {
+    const solids = csg.buildConnectorSolids(used, plan.placements);
+    const out = csg.applyConnectors(A, B, solids);
+    A = out.A; B = out.B;
+  }
+  let engraved = 0;
+  if (engrave) {
+    const e = engraveJoints(ctx, A, B, plan);
+    A = e.A; B = e.B; engraved = e.engraved;
+    if (!engraved) warnings.push('Numero non inciso: la superficie di taglio è troppo piccola o sottile.');
+  }
+  const glued = cut.joints.filter((j) => !j.sliding).length;
+  const r = {
+    A: csg.fromManifold(A), B: csg.fromManifold(B), warnings, sel: ctx.sel,
+    moved: cut.asm?.moved.length || 0, joints: cut.joints.length, glued,
+    placements: plan.placements, spec: plan.placements.length ? used : null, note: plan.note, engraved, clean: true,
+  };
+  A.delete(); B.delete();
+  return r;
+}
+
 /**
  * Perform the cut. Returns plain meshes {pos, tri} for A (selected side) and B.
  */
@@ -429,6 +504,7 @@ export function performCut(ctx) {
   const useConn = spec && spec.type !== 'none';
   const warnings = [];
   const engrave = ctx.label !== undefined && ctx.label !== null && ctx.label !== '';
+  if (method === 'membrane' && ctx.cut) return cutOnCleanCut(ctx, warnings, useConn, engrave);
   if (method === 'membrane') {
     const plan = planConnectors({ ...ctx, spec: useConn && spec.type !== 'dovetail' ? spec : { ...spec, type: 'none' } });
     if (spec?.type === 'dovetail') warnings.push('Coda di rondine non disponibile sul bordo naturale: usa il taglio a piano.');

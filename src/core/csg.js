@@ -500,14 +500,17 @@ export function capSection(cap) {
   const N = norm(cap.normal); // A -> B
   const { u, v } = planeBasis(N);
   const C = cap.centroid;
-  const P = cap.loopPositions;
-  const n = P.length / 3;
-  const loop2D = [];
-  for (let i = 0; i < n; i++) {
-    const d = [P[3 * i] - C[0], P[3 * i + 1] - C[1], P[3 * i + 2] - C[2]];
-    loop2D.push([dot(d, u), dot(d, v)]);
-  }
-  const cs = new w.CrossSection([loop2D], 'NonZero');
+  const to2D = (P) => {
+    const out = [];
+    for (let i = 0; i < P.length / 3; i++) {
+      const d = [P[3 * i] - C[0], P[3 * i + 1] - C[1], P[3 * i + 2] - C[2]];
+      out.push([dot(d, u), dot(d, v)]);
+    }
+    return out;
+  };
+  // holes in the cut surface (other loops of the same patch) are left out of the section
+  const holes = (cap.holes || []).filter((H) => H.length >= 9).map(to2D);
+  const cs = new w.CrossSection([to2D(cap.loopPositions), ...holes], holes.length ? 'EvenOdd' : 'NonZero');
   const heightAt = (x, y) => {
     const o = add(add(C, u, x), v, y);
     let best = null;
