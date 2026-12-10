@@ -209,8 +209,10 @@ export function autoConnectorSpec(base, stats, depths, cs) {
 export function describeSpec(spec) {
   const n = spec.count || 1;
   const f = (x) => (Number.isInteger(x) ? String(x) : x.toFixed(1));
-  if (spec.type === 'peg-round') return `${n} ${n === 1 ? 'perno' : 'perni'} Ø ${f(spec.diameter)} mm, lunghezza ${f(spec.length)} mm`;
-  if (spec.type === 'peg-square') return `${n} ${n === 1 ? 'perno quadrato' : 'perni quadrati'} ${f(spec.diameter)} mm, lunghezza ${f(spec.length)} mm`;
+  // the hole size makes the clearance visible: hole = peg + 2 × tolerance
+  const hole = (d) => `foro ${(d + 2 * (spec.tolerance || 0)).toFixed(2).replace(/\.?0+$/, '')} mm`;
+  if (spec.type === 'peg-round') return `${n} ${n === 1 ? 'perno' : 'perni'} Ø ${f(spec.diameter)} mm (${hole(spec.diameter)}), lunghezza ${f(spec.length)} mm`;
+  if (spec.type === 'peg-square') return `${n} ${n === 1 ? 'perno quadrato' : 'perni quadrati'} ${f(spec.diameter)} mm (${hole(spec.diameter)}), lunghezza ${f(spec.length)} mm`;
   if (spec.type === 'magnet') return `${n} ${n === 1 ? 'magnete' : 'magneti'} ${f(spec.diameter)}×${f(spec.length)} mm`;
   if (spec.type === 'dovetail') return `coda di rondine larga ${f(spec.diameter)} mm, alta ${f(spec.length)} mm`;
   return '';

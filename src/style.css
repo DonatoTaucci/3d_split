@@ -132,6 +132,7 @@ code { background: var(--bg); padding: 1px 4px; border-radius: 4px; }
 .cand-chips button { padding: 3px 8px; font-size: 12px; font-variant-numeric: tabular-nums; border-radius: 999px; }
 .smart-nav .hint { margin: 6px 0 0; font-size: 11px; }
 .sel-info { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
+.field-warn { margin: 2px 0 8px; padding: 6px 8px; border-radius: 6px; background: rgba(255, 93, 108, 0.12); border-left: 3px solid var(--danger); font-size: 12px; color: var(--text); }
 .auto-note { margin: 2px 0 8px; padding: 6px 8px; border-radius: 6px; background: rgba(255, 138, 31, 0.1); border-left: 3px solid var(--accent); font-size: 12px; color: var(--text); }
 #conn-params.auto input[type='number']:not(#conn-tol):not(#conn-angle) { color: var(--accent-2); }
 

@@ -1300,12 +1300,47 @@ function showAutoSpec(spec) {
   $('conn-count').value = spec.count || 1;
 }
 
+/** number from an input, accepting a decimal comma too; `def` when empty or invalid */
+function num(id, def) {
+  const v = parseFloat(String($(id).value).replace(',', '.'));
+  return Number.isFinite(v) ? v : def;
+}
+
+/** clearance per side: more than 1 mm is a typing (or mouse wheel) slip, never a real fit */
+const TOL_MAX = 1;
+function readTolerance() { return Math.min(TOL_MAX, Math.max(0, num('conn-tol', 0.2))); }
+
+function checkTolerance() {
+  const raw = num('conn-tol', 0.2);
+  const tol = readTolerance();
+  const box = $('tol-warn');
+  const it = (x) => String(+x.toFixed(2)).replace('.', ',');
+  if (raw > TOL_MAX) {
+    box.textContent = `Tolleranza ${it(raw)} mm: troppa, uso ${it(TOL_MAX)} mm per lato. Di solito 0,1–0,3 mm.`;
+  } else if (tol > 0.5) {
+    box.textContent = `Attenzione: con ${it(tol)} mm per lato il foro è ${it(2 * tol)} mm più largo del perno e il perno balla. Di solito 0,1–0,3 mm.`;
+  } else {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+}
+$('conn-tol').addEventListener('input', checkTolerance);
+$('conn-tol').addEventListener('change', checkTolerance);
+checkTolerance();
+
+// the mouse wheel over a focused number field changes its value (0.05 per notch on the
+// tolerance): while scrolling the panel that silently turns 0.2 into 2. Let the page scroll.
+for (const el of document.querySelectorAll('input[type="number"]')) {
+  el.addEventListener('wheel', () => { if (document.activeElement === el) el.blur(); }, { passive: true });
+}
+
 function readSpec() {
   return {
     type: $('conn-type').value,
-    diameter: Math.max(0.5, parseFloat($('conn-diam').value) || 5),
-    length: Math.max(0.5, parseFloat($('conn-len').value) || 6),
-    tolerance: Math.max(0, parseFloat($('conn-tol').value) || 0),
+    diameter: Math.max(0.5, num('conn-diam', 5)),
+    length: Math.max(0.5, num('conn-len', 6)),
+    tolerance: readTolerance(),
     count: Math.max(1, Math.min(6, parseInt($('conn-count').value, 10) || 1)),
     maleOn: $('conn-male').value,
     angle: parseFloat($('conn-angle').value) || 15,
@@ -1472,7 +1507,7 @@ async function doSplit() {
         onlySelected: $('chk-plane-only-sel').checked && hasSel,
         assembly: state.method === 'membrane' && $('chk-assembly').checked, fixBorder: $('chk-fixborder').checked,
         label, up: screenUpIn(part),
-        gap: Math.min(1, Math.max(0, parseFloat($('cut-gap').value) || 0)),
+        gap: Math.min(1, Math.max(0, num('cut-gap', 0))),
       });
       const joint = state.nextJoint;
       const baseA = state.selName ? capitalize(state.selName) : state.method === 'plane' && !hasSel ? `${part.name} (sopra)` : 'Pezzo';

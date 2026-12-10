@@ -42,7 +42,7 @@ Ogni taglio produce pezzi **chiusi (watertight)**; i connettori sono calcolati c
 Scorciatoie: `S` parte · `G` segmento · `U` superficie · `B` pennello · `C` corpo · `I` inverti · `+`/`-` espandi/riduci · `[`/`]` raggio pennello · `F` inquadra · `Esc` deseleziona · `Ctrl+Z`/`Ctrl+Y` annulla/ripeti.
 
 ### Consigli di stampa
-- Tolleranza del perno: 0,15–0,3 mm per lato (dipende dalla stampante: fai una prova). Gioco tra i pezzi: 0,1–0,2 mm in FDM, 0,05–0,1 mm in resina.
+- Tolleranza del perno: 0,15–0,3 mm per lato (dipende dalla stampante: fai una prova). Il riepilogo del connettore mostra anche la misura del foro (es. *perno quadrato 10 mm (foro 10.4 mm)*): controllala prima di esportare. Oltre 0,5 mm compare un avviso, oltre 1 mm il valore viene limitato a 1 mm; la rotella del mouse non cambia più i campi numerici, e si può scrivere anche con la virgola (0,2). Gioco tra i pezzi: 0,1–0,2 mm in FDM, 0,05–0,1 mm in resina.
 - I magneti più comuni sono 6×3 mm o 5×2 mm: imposta diametro e spessore del magnete, la tolleranza viene aggiunta automaticamente.
 - Su figure piccole il collo può essere troppo sottile per un perno: in quel caso incolla i pezzi o taglia in un punto più spesso.
 
