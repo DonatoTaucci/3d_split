@@ -524,7 +524,8 @@ export function capSection(cap) {
   // holes in the cut surface (other loops of the same patch) are left out of the section
   const holes = (cap.holes || []).filter((H) => H.length >= 9).map(to2D);
   const cs = new w.CrossSection([to2D(cap.loopPositions), ...holes], holes.length ? 'EvenOdd' : 'NonZero');
-  const heightAt = (x, y) => {
+  // height of the cut surface above the fit plane along N at (x, y); null off the surface
+  const heightHit = (x, y) => {
     const o = add(add(C, u, x), v, y);
     let best = null;
     const T = cap.capTris, Q = cap.capPositions;
@@ -532,10 +533,11 @@ export function capSection(cap) {
       const h = rayTri(o, N, Q, T[t], T[t + 1], T[t + 2]);
       if (h !== null && (best === null || Math.abs(h) < Math.abs(best))) best = h;
     }
-    return best ?? 0;
+    return best;
   };
+  const heightAt = (x, y) => heightHit(x, y) ?? 0;
   const lift = (x, y) => add(add(add(C, u, x), v, y), N, heightAt(x, y));
-  return { cs, basis: { u, v, n: N }, origin: C, heightAt, lift };
+  return { cs, basis: { u, v, n: N }, origin: C, heightAt, heightHit, lift };
 }
 
 export function membranePlacements(cap, spec) {
@@ -549,15 +551,21 @@ export function membranePlacements(cap, spec) {
   let slide2D = null;
   if (spec.type === 'dovetail') slide2D = sectionPrincipalAxis(res.polys);
   cs.delete();
-  const heightAt = sec.heightAt;
-  const r = spec.diameter / 2 + spec.tolerance;
+  const { heightAt, heightHit } = sec;
+  // the hole must open over the whole footprint: sample the cut surface out to the hole wall
+  // (the corners of a square one, whichever way it is turned) plus a little margin
+  const r = spec.diameter / 2 + spec.tolerance + 0.2;
+  const rings = spec.type === 'peg-square' ? [[0.5, 8], [1, 16], [Math.SQRT2, 24]] : [[0.5, 8], [1, 24]];
   const placements = res.points.map((p) => {
     const h0 = heightAt(p[0], p[1]);
     let hmin = 0, hmax = 0;
-    for (let k = 0; k < 12; k++) {
-      const a = (k / 12) * Math.PI * 2;
-      const h = heightAt(p[0] + r * Math.cos(a), p[1] + r * Math.sin(a)) - h0;
-      hmin = Math.min(hmin, h); hmax = Math.max(hmax, h);
+    for (const [f, n] of rings) {
+      for (let k = 0; k < n; k++) {
+        const a = ((k + 0.5) / n) * Math.PI * 2;
+        const hit = heightHit(p[0] + r * f * Math.cos(a), p[1] + r * f * Math.sin(a));
+        if (hit === null) continue;
+        hmin = Math.min(hmin, hit - h0); hmax = Math.max(hmax, hit - h0);
+      }
     }
     const base = add(add(C, u, p[0]), v, p[1]);
     const point = add(base, N, h0);

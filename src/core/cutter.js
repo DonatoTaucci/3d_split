@@ -1,7 +1,7 @@
 // High-level cut pipeline used by the UI: plane fitting, previews and final split.
 import { boundaryLoops, loopFrame, computeCaps, splitByMask } from './split.js';
 import * as csg from './csg.js';
-import { autoConnectorSpec, availableDepths, describeSpec } from './autoconnect.js';
+import { autoConnectorSpec, availableDepths, describeSpec, footprintDepths, pegRoom } from './autoconnect.js';
 import { planAssembly } from './assembly.js';
 import { cleanCut, gapPiece } from './cleancut.js';
 import { textCrossSection, textAspect } from './digits.js';
@@ -138,10 +138,11 @@ function resolveSpec(ctx, res, cs, toWorld, axis) {
     if (spec.type === 'magnet') {
       const both = Math.min(depths.A, depths.B);
       if (spec.length + tol + 0.4 > both) res.note = `Attenzione: la sede del magnete (${(spec.length + tol).toFixed(1)} mm) è più profonda dello spessore disponibile (${both.toFixed(1)} mm).`;
-    } else if (spec.type !== 'none') {
+    } else if (spec.type === 'dovetail') {
       const female = spec.maleOn === 'B' ? depths.A : depths.B;
-      if (spec.length + tol + 0.4 > female) res.note = `Attenzione: il foro (${(spec.length + tol).toFixed(1)} mm) rischia di bucare il pezzo, spesso solo ${female.toFixed(1)} mm in quel punto.`;
+      if (spec.length + tol + 0.4 > female) res.note = `Attenzione: la sede (${(spec.length + tol).toFixed(1)} mm) rischia di bucare il pezzo, spesso solo ${female.toFixed(1)} mm in quel punto.`;
     }
+    // pegs: fitDepths() shortens or moves them under their real footprint
     return spec;
   }
   const r = autoConnectorSpec(spec, stats, depths, cs);
@@ -222,6 +223,67 @@ const planeAxis = (sec) => [-sec.basis.n[0], -sec.basis.n[1], -sec.basis.n[2]]; 
  * @returns {{placements, outline: number[][][] (3D polylines), warning?, planeSplit?}}
  */
 export function planConnectors(ctx) {
+  const res = planConnectorsRaw(ctx);
+  fitDepths(ctx, res);
+  return res;
+}
+
+/**
+ * A hole must never come out on the other side of the piece that receives it. The depth was
+ * chosen at one point of the section; here every connector is checked under its whole
+ * footprint (corners of square pegs included). Too deep: the peg gets shorter; too short
+ * that way: peg and hole swap pieces; no room on either side: the connector is left out.
+ */
+function fitDepths(ctx, res) {
+  const base = res.spec || ctx.spec;
+  if (!res.placements?.length || !base || (base.type !== 'peg-round' && base.type !== 'peg-square')) return;
+  const mesh = ctx.part.mesh;
+  const kept = [];
+  let shortened = 0, swapped = 0, dropped = 0, minL = Infinity;
+  for (const pl of res.placements) {
+    const spec = pl.spec || base;
+    const tol = spec.tolerance, d = spec.diameter;
+    const Lmin = Math.max(1.5, 0.6 * d);
+    const dep = footprintDepths(mesh, pl.point, pl.axis, d / 2 + tol + 0.3, spec.type === 'peg-square');
+    const maleA = spec.maleOn !== 'B';
+    // depths and the hole bottom (L + tol + 0.3) are both measured from the connector point
+    // along the axis, so a curved cut surface needs no correction here
+    const female = maleA ? dep.B : dep.A;
+    const male = maleA ? dep.A : dep.B;
+    const fit = Math.min(spec.length, pegRoom(female, tol));
+    if (fit >= Lmin) {
+      if (fit < spec.length) { pl.spec = { ...spec, length: fit }; shortened++; minL = Math.min(minL, fit); }
+      kept.push(pl);
+      continue;
+    }
+    const other = Math.min(spec.length, pegRoom(male, tol));
+    if (other >= Lmin) {
+      pl.spec = { ...spec, length: other, maleOn: maleA ? 'B' : 'A' };
+      swapped++;
+      kept.push(pl);
+      continue;
+    }
+    dropped++;
+  }
+  res.placements = kept;
+  const notes = [];
+  // one length for every connector: show it in the summary instead of the planned one
+  const lens = new Set(kept.map((p) => (p.spec || base).length));
+  if (shortened && res.spec && lens.size === 1 && kept.every((p) => (p.spec || base).maleOn === res.spec.maleOn)) {
+    const before = describeSpec(res.spec);
+    res.spec = { ...res.spec, length: [...lens][0] };
+    if (res.note?.startsWith(before)) res.note = describeSpec(res.spec) + res.note.slice(before.length);
+    notes.push('perno più corto per non bucare il pezzo sottile');
+  } else if (shortened) {
+    notes.push(`${shortened > 1 ? `${shortened} perni accorciati` : 'perno accorciato'} a ${minL} mm per non bucare il pezzo sottile`);
+  }
+  if (swapped) notes.push(`${swapped > 1 ? `${swapped} perni spostati` : 'perno spostato'} sull'altro pezzo: quello scelto per il foro è troppo sottile`);
+  if (dropped) notes.push(`${dropped > 1 ? `${dropped} connettori tolti` : 'un connettore tolto'}: lì tutti e due i pezzi sono troppo sottili per un foro`);
+  if (notes.length) res.note = [res.note, ...notes].filter(Boolean).join(' · ');
+  if (!kept.length && !res.warning) res.warning = 'Nessun perno: i pezzi sono troppo sottili per un foro senza bucarli. Incolla i pezzi o usa un taglio più spesso.';
+}
+
+function planConnectorsRaw(ctx) {
   const { part, sel, method, plane, spec } = ctx;
   const mesh = part.mesh;
   const res = { placements: [], outline: [], warning: null };

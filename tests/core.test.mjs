@@ -380,3 +380,150 @@ test('gap between the pieces: the selected piece moves back, nothing overlaps, p
     part._manifold?.man.delete();
   }
 });
+
+// --- holes never come out on the other side of a thin piece -------------------------------
+
+/** elliptic base slab (bottom tilted by `tilt`) with a block standing on it */
+function baseModel(tilt, thick) {
+  const M = csg.getW().Manifold;
+  const cyl = M.cylinder(thick + 10, 40, 40, 96).scale([1, 0.75, 1]).translate([0, 0, -10]);
+  const below = M.cube([200, 200, 100], true).translate([0, 0, -50]).rotate([0, -Math.atan(tilt) * 180 / Math.PI, 0]);
+  const base = cyl.subtract(below);
+  const body = M.cube([30, 30, 60], true).translate([0, 0, thick + 30]);
+  const all = base.add(body);
+  const fine = all.refine(8);
+  const m = csg.fromManifold(fine);
+  [cyl, below, base, body, all, fine].forEach((x) => x.delete());
+  const ww = weld(m.pos, m.tri);
+  return new MeshData(ww.pos, ww.tri);
+}
+
+/** ray parity: is p inside the closed mesh md? */
+function insideMesh(md, p) {
+  const d = [0.5773, 0.5774, 0.5772];
+  const P = md.pos, T = md.tri;
+  let n = 0;
+  for (let t = 0; t < md.nf; t++) {
+    const a = 3 * T[3 * t], b = 3 * T[3 * t + 1], c = 3 * T[3 * t + 2];
+    const e1 = [P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]];
+    const e2 = [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]];
+    const q = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]];
+    const det = e1[0] * q[0] + e1[1] * q[1] + e1[2] * q[2];
+    if (Math.abs(det) < 1e-12) continue;
+    const s = [p[0] - P[a], p[1] - P[a + 1], p[2] - P[a + 2]];
+    const u = (s[0] * q[0] + s[1] * q[1] + s[2] * q[2]) / det;
+    if (u < 0 || u > 1) continue;
+    const r = [s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]];
+    const v = (d[0] * r[0] + d[1] * r[1] + d[2] * r[2]) / det;
+    if (v < 0 || u + v > 1) continue;
+    if ((e2[0] * r[0] + e2[1] * r[1] + e2[2] * r[2]) / det > 0) n++;
+  }
+  return n % 2 === 1;
+}
+
+/** material under the bottom of every hole, sampled over the hole's square/round footprint */
+function holeFloors(res) {
+  return res.placements.map((pl) => {
+    const sp = pl.spec || res.spec;
+    const maleA = sp.maleOn !== 'B';
+    const female = maleA ? res.B : res.A;
+    const md = new MeshData(female.pos, female.tri);
+    const d = maleA ? pl.axis : pl.axis.map((x) => -x);
+    const { u, v } = csg.planeBasis(d);
+    const R = sp.diameter / 2 + sp.tolerance - 0.05;
+    const depth = sp.length + sp.tolerance + 0.3;
+    let solid = true;
+    for (let i = -2; i <= 2 && solid; i++) {
+      for (let j = -2; j <= 2 && solid; j++) {
+        for (const s of [0.05, 0.6, 1.1]) {
+          const p = [0, 1, 2].map((k) => pl.point[k] + u[k] * (i / 2) * R + v[k] * (j / 2) * R + d[k] * (depth + s));
+          if (!insideMesh(md, p)) { solid = false; break; }
+        }
+      }
+    }
+    return { solid, maleOn: sp.maleOn, length: sp.length };
+  });
+}
+
+test('the hole in a thin base with a sloping bottom keeps a solid floor under its whole footprint', () => {
+  const m = baseModel(0.2, 11);
+  const part = { mesh: m };
+  const sel = new Uint8Array(m.nf);
+  for (let f = 0; f < m.nf; f++) sel[f] = m.faceCenter[3 * f + 2] > 13.5 ? 1 : 0;
+  try {
+    for (const type of ['peg-square', 'peg-round']) {
+      const spec = { type, auto: true, diameter: 5, length: 6, tolerance: 0.2, count: 1, maleOn: 'A' };
+      const res = performCut({ part, sel, method: 'plane', plane: { normal: [0, 0, 1], origin: [0, 0, 12.5] }, spec, onlySelected: false });
+      assert.ok(res.placements.length >= 1, `${type}: ${res.warnings}`);
+      for (const f of holeFloors(res)) {
+        assert.ok(f.solid, `${type}: hole of a ${f.length} mm peg breaks through the base`);
+        assert.equal(f.maleOn, 'A');
+      }
+    }
+  } finally {
+    part._manifold?.man.delete();
+  }
+});
+
+test('when the piece meant for the hole is too thin, peg and hole swap pieces', () => {
+  const m = baseModel(0.1, 5);
+  const part = { mesh: m };
+  const sel = new Uint8Array(m.nf);
+  for (let f = 0; f < m.nf; f++) sel[f] = m.faceCenter[3 * f + 2] > 7 ? 1 : 0;
+  try {
+    for (const auto of [true, false]) {
+      const spec = { type: 'peg-square', auto, diameter: 8, length: 10, tolerance: 0.2, count: 1, maleOn: 'A' };
+      const res = performCut({ part, sel, method: 'plane', plane: { normal: [0, 0, 1], origin: [0, 0, 6] }, spec, onlySelected: false });
+      assert.ok(res.placements.length >= 1);
+      for (const f of holeFloors(res)) {
+        assert.equal(f.maleOn, 'B', 'the peg goes on the thin base');
+        assert.ok(f.solid, 'the hole in the block has a floor');
+      }
+      assert.ok(raw(res.A).closed && raw(res.B).closed);
+    }
+  } finally {
+    part._manifold?.man.delete();
+  }
+});
+
+test('square peg and hole: the hole is exactly the peg plus the tolerance on every side', () => {
+  const m = baseModel(0, 20);
+  const part = { mesh: m };
+  const sel = new Uint8Array(m.nf);
+  for (let f = 0; f < m.nf; f++) sel[f] = m.faceCenter[3 * f + 2] > 22 ? 1 : 0;
+  try {
+    const spec = { type: 'peg-square', auto: false, diameter: 8, length: 8, tolerance: 0.2, count: 1, maleOn: 'A' };
+    const res = performCut({ part, sel, method: 'plane', plane: { normal: [0, 0, 1], origin: [0, 0, 21] }, spec, onlySelected: false });
+    assert.equal(res.placements.length, 1);
+    const pl = res.placements[0];
+    // the square's sides follow the connector frame (csg.buildConnectorSolids)
+    const F = csg.planeBasis(pl.axis);
+    const extents = (mesh3, z) => {
+      const man = csg.toManifold(mesh3);
+      const sec = csg.sliceAtPlane(man, { normal: [0, 0, 1], origin: [0, 0, z] });
+      man.delete();
+      const { u, v } = sec.basis;
+      const o = sec.origin;
+      const toF = (q) => {
+        const w = [0, 1, 2].map((k) => o[k] + u[k] * q[0] + v[k] * q[1] - pl.point[k]);
+        return [w[0] * F.u[0] + w[1] * F.u[1] + w[2] * F.u[2], w[0] * F.v[0] + w[1] * F.v[1] + w[2] * F.v[2]];
+      };
+      // the smallest loop around the connector centre: peg outline in A, hole outline in B
+      let best = null;
+      for (const poly of sec.cs.toPolygons()) {
+        const P = poly.map((q) => toF([q[0] ?? q.x, q[1] ?? q.y]));
+        const xs = P.map((q) => q[0]), ys = P.map((q) => q[1]);
+        if (!(Math.min(...xs) < 0 && Math.max(...xs) > 0 && Math.min(...ys) < 0 && Math.max(...ys) > 0)) continue;
+        const e = [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
+        if (!best || e[0] * e[1] < best[0] * best[1]) best = e;
+      }
+      sec.cs.delete();
+      return best;
+    };
+    const peg = extents(res.A, 17), hole = extents(res.B, 17);
+    for (const w of peg) assert.ok(Math.abs(w - 8) < 0.01, `peg side ${peg}`);
+    for (const w of hole) assert.ok(Math.abs(w - 8.4) < 0.01, `hole side ${hole}`);
+  } finally {
+    part._manifold?.man.delete();
+  }
+});

@@ -7,7 +7,11 @@ export const MAGNET_SIZES = [
   [15, 3], [12, 3], [10, 3], [10, 2], [8, 3], [8, 2], [6, 3], [6, 2], [5, 3], [5, 2], [4, 2], [3, 2], [3, 1],
 ];
 
-const WALL = 0.8; // minimum wall/floor left around holes (mm)
+const WALL = 0.8; // minimum wall left around holes (mm)
+/** solid material always left under the bottom of a hole (mm): ~6 layers at 0.2 mm */
+export const FLOOR = 1.2;
+/** a hole is deeper than its peg by tolerance + this (csg.buildConnectorSolids) */
+export const HOLE_EXTRA = 0.3;
 const floorStep = (x, step = 0.5) => Math.floor(x / step + 1e-9) * step;
 
 /**
@@ -16,7 +20,7 @@ const floorStep = (x, step = 0.5) => Math.floor(x / step + 1e-9) * step;
  * thinnest hit is kept. Exact and independent of mesh density.
  * @returns {{A:number, B:number}} A: towards -axis (piece A), B: towards +axis (piece B)
  */
-export function availableDepths(mesh, point, axis, radius) {
+export function availableDepths(mesh, point, axis, radius, offsets = null) {
   const { pos, tri, nv, nf } = mesh;
   const [ax, ay, az] = axis;
   const ref = Math.abs(ax) < 0.8 ? [1, 0, 0] : [0, 1, 0];
@@ -31,8 +35,11 @@ export function availableDepths(mesh, point, axis, radius) {
     Y[i] = dx * vx + dy * vy + dz * vz;
     H[i] = dx * ax + dy * ay + dz * az;
   }
-  const rays = [[0, 0]];
-  for (let k = 0; k < 6; k++) rays.push([radius * Math.cos((k * Math.PI) / 3), radius * Math.sin((k * Math.PI) / 3)]);
+  let rays = offsets;
+  if (!rays) {
+    rays = [[0, 0]];
+    for (let k = 0; k < 6; k++) rays.push([radius * Math.cos((k * Math.PI) / 3), radius * Math.sin((k * Math.PI) / 3)]);
+  }
   const eps = Math.max(0.05, mesh.bounds.diag * 1e-4);
   let A = Infinity, B = Infinity;
   for (let f = 0; f < nf; f++) {
@@ -60,6 +67,27 @@ export function availableDepths(mesh, point, axis, radius) {
     if (!isFinite(B)) B = bb.B;
   }
   return { A, B };
+}
+
+/**
+ * Material on each side of the cut under a connector's whole footprint (disc of radius R;
+ * a square one reaches its corners at R·√2): the thinnest of many parallel rays.
+ */
+export function footprintDepths(mesh, point, axis, R, square = false) {
+  const rays = [[0, 0]];
+  const rings = square ? [[0.5, 8], [1, 16], [Math.SQRT2, 16]] : [[0.5, 8], [1, 16]];
+  for (const [f, n] of rings) {
+    for (let k = 0; k < n; k++) {
+      const a = ((k + 0.5) / n) * 2 * Math.PI;
+      rays.push([R * f * Math.cos(a), R * f * Math.sin(a)]);
+    }
+  }
+  return availableDepths(mesh, point, axis, R * (square ? Math.SQRT2 : 1), rays);
+}
+
+/** longest peg (multiple of 0.5 mm) whose hole leaves FLOOR under it in `female` mm */
+export function pegRoom(female, tol) {
+  return floorStep(female - tol - HOLE_EXTRA - FLOOR);
 }
 
 function bboxDepths(mesh, point, axis) {
@@ -101,7 +129,7 @@ export function autoConnectorSpec(base, stats, depths, cs) {
   const tol = base.tolerance;
   const R = stats.maxDepth;
   const W = 2 * R; // widest circle that fits in the section
-  const female = base.maleOn === 'B' ? depths.A : depths.B;
+  let female = base.maleOn === 'B' ? depths.A : depths.B;
   const both = Math.min(depths.A, depths.B);
   const spec = { ...base, auto: true };
   if (base.type === 'peg-round' || base.type === 'peg-square') {
@@ -109,10 +137,20 @@ export function autoConnectorSpec(base, stats, depths, cs) {
     let d = Math.min(10, floorStep(W / 3));
     while (d >= 2 && connectorClearance({ ...spec, diameter: d }) > R) d -= 0.5;
     if (d < 2) return { unfit: `Sezione troppo stretta per un perno (spessore utile ${W.toFixed(1)} mm): incolla i pezzi o taglia in un punto più spesso.` };
-    let L = Math.min(12, Math.max(3, 1.5 * d), female - tol - WALL);
-    L = floorStep(L);
+    let L = floorStep(Math.min(12, Math.max(3, 1.5 * d), pegRoom(female, tol)));
+    let flipped = false;
     if (L < Math.max(1.5, 0.6 * d)) {
-      return { unfit: `Il pezzo che riceve il foro è troppo sottile (${isFinite(female) ? female.toFixed(1) : '?'} mm): usa "Perno su" sull'altro pezzo oppure incolla.` };
+      // the hole would come out on the other side: put the peg on the thin piece and the
+      // hole in the other one, if that one is thick enough
+      const other = base.maleOn === 'B' ? depths.B : depths.A;
+      const L2 = floorStep(Math.min(12, Math.max(3, 1.5 * d), pegRoom(other, tol)));
+      if (L2 < Math.max(1.5, 0.6 * d)) {
+        return { unfit: `Tutti e due i pezzi sono troppo sottili per il foro di un perno (${isFinite(female) ? female.toFixed(1) : '?'} e ${isFinite(other) ? other.toFixed(1) : '?'} mm): incolla i pezzi.` };
+      }
+      spec.maleOn = base.maleOn === 'B' ? 'A' : 'B';
+      female = other;
+      L = L2;
+      flipped = true;
     }
     const spacing = d + 2 * tol + 2 * WALL + 1;
     let want = desiredCount(stats, d);
@@ -126,19 +164,20 @@ export function autoConnectorSpec(base, stats, depths, cs) {
       const sp2 = d2 + 2 * tol + 2 * WALL + 1;
       if (fitCount(cs, 2, connectorClearance({ ...spec, diameter: d2 }), sp2) === 2) {
         d = d2;
-        L = floorStep(Math.min(12, Math.max(3, 1.5 * d), female - tol - WALL));
+        L = floorStep(Math.min(12, Math.max(3, 1.5 * d), pegRoom(female, tol)));
         n = 2;
       }
     }
     Object.assign(spec, { diameter: d, length: L, count: Math.max(1, n) });
     let note = '';
-    if (spec.count === 1 && base.type === 'peg-round') note = 'Con un solo perno tondo il pezzo può ruotare: valuta il perno quadrato.';
+    if (flipped) note = `Perno ${spec.maleOn === 'A' ? 'sulla parte selezionata' : 'sul resto del modello'}: l'altro pezzo è troppo sottile per il foro.`;
+    if (spec.count === 1 && base.type === 'peg-round') note = [note, 'Con un solo perno tondo il pezzo può ruotare: valuta il perno quadrato.'].filter(Boolean).join(' ');
     return { spec, note };
   }
   if (base.type === 'magnet') {
     for (const [D, t] of MAGNET_SIZES) {
       if (D / 2 + tol + WALL > R) continue;
-      if (t + tol + 0.6 > both) continue;
+      if (t + tol + HOLE_EXTRA + FLOOR > both) continue;
       const sp = { ...spec, diameter: D, length: t };
       const clearance = connectorClearance(sp);
       const want = Math.max(desiredCount(stats, D), stats.area > Math.PI * (2.5 * D) ** 2 * 0.6 ? 2 : 1);
